@@ -149,7 +149,15 @@ export async function pdfBufferToPageImages(args: {
     // JPEG (mozjpeg q82) because that's lossless on the rasterized output
     // and lets sharp do both the resize and the perceptual encode in one
     // pipeline. See PAGE_IMAGE_WIDTH for the size.
-    const jpeg = await sharp(canvas.toBuffer("image/png"))
+    const png = canvas.toBuffer("image/png");
+    // Free the page's pixels now. They live in native memory (~22 MB a page at
+    // 240 DPI) that V8 can't see, so garbage collection doesn't hurry to free
+    // them: an 8-page batch grew the process by 172 MiB left alone, 22 MiB
+    // shrunk. With three imports rendering at once, the 1 GiB container ran
+    // out and was killed, taking every in-flight request with it (2026-12-12).
+    canvasFactory.reset({ canvas }, 1, 1);
+
+    const jpeg = await sharp(png)
       .resize({ width: PAGE_IMAGE_WIDTH, withoutEnlargement: true })
       .jpeg({ quality: 82, mozjpeg: true })
       .toBuffer();

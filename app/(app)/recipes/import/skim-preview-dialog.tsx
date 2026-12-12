@@ -344,10 +344,19 @@ export function SkimPreviewDialog({
   );
 }
 
+/** Retries for a thumbnail that failed to load, and the wait before each. */
+const THUMB_RETRY_DELAYS_MS = [2_000, 6_000, 15_000];
+
 /**
  * Square thumbnail of the recipe's source page. Renders a placeholder
  * frame when no page is mapped (single-image imports, AI gave a null
  * page_index, or out-of-range index). 320px @ 2× DPI for the 80px slot.
+ *
+ * The picker opens while other files may still be rendering on the same
+ * server, and a busy server can drop an image mid-response. A browser never
+ * retries a failed <img> on its own, so the row would keep a broken icon for
+ * as long as the dialog is open. Instead, a failed load tries again a few
+ * times; the `retry` query param makes each attempt a fresh request.
  */
 function SkimRowThumb({ path }: { path: string | null }) {
   const url = useSignedImage(path, "recipe-uploads", {
@@ -356,11 +365,30 @@ function SkimRowThumb({ path }: { path: string | null }) {
     resize: "cover",
     quality: 70,
   });
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  // A different page starts over.
+  useEffect(() => {
+    setAttempt(0);
+    setFailed(false);
+  }, [url]);
+
+  function onError() {
+    const delay = THUMB_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) {
+      setFailed(true);
+      return;
+    }
+    setTimeout(() => setAttempt((n) => n + 1), delay);
+  }
+
+  const src = url && attempt > 0 ? `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}` : url;
   return (
     <div className="h-20 w-20 shrink-0 overflow-hidden rounded-md border bg-muted">
-      {url ? (
+      {src && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={url} alt="" className="h-full w-full object-cover" />
+        <img key={src} src={src} alt="" className="h-full w-full object-cover" onError={onError} />
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
           no preview
