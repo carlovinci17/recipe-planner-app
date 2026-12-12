@@ -5,6 +5,12 @@ import { ingestionStore } from "@/lib/ingestion/store";
 import { ingestionStorage } from "@/lib/ingestion/storage";
 import { skimRecipesFromImages } from "@/lib/ai/recipe-extraction";
 import { normalizeTitle } from "@/lib/ingestion/pipeline-helpers";
+import {
+  SKIM_CONCURRENCY,
+  mapWithLimit,
+  mergeSkimBatches,
+  skimBatches,
+} from "@/lib/ingestion/skim-batches";
 
 /** Normalised titles of every recipe the household has (owner connection, scoped). */
 async function householdTitleKeys(householdId: string): Promise<Set<string>> {
@@ -31,7 +37,7 @@ async function ignoredTitleKeys(householdId: string): Promise<Set<string>> {
 }
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 /**
  * Internal ingestion step (Module 6, 6.3): fast skim pass — extract just recipe
@@ -49,7 +55,13 @@ export async function POST(req: NextRequest) {
     bucket: ingestionStorage.uploadsBucket,
     paths: pages,
   });
-  const result = await skimRecipesFromImages({ imageUrls: urls });
+  // Skim in batches of pages, side by side, then merge: one request with every
+  // page of a big PDF ran past the 240 s request limit or was refused outright.
+  const batches = await mapWithLimit(skimBatches(urls.length), SKIM_CONCURRENCY, async (b) => {
+    const r = await skimRecipesFromImages({ imageUrls: urls.slice(b.start, b.end) });
+    return { ...b, recipes: r.data.recipes };
+  });
+  const skimmed = mergeSkimBatches(batches);
   const job = await ingestionStore.getJob(jobId);
   const [existing, ignored] = job
     ? await Promise.all([householdTitleKeys(job.household_id), ignoredTitleKeys(job.household_id)])
@@ -57,7 +69,7 @@ export async function POST(req: NextRequest) {
   // Mark recipes the household already has (the picker defaults them to Skip, so
   // re-importing a cookbook never duplicates) and ones it said "Don't import
   // again" to (the picker hides them). A Drive file with nothing else is skipped.
-  const skim = result.data.recipes.map((r) => {
+  const skim = skimmed.map((r) => {
     const key = normalizeTitle(r.title);
     return { ...r, in_library: existing.has(key), ignored: ignored.has(key) };
   });

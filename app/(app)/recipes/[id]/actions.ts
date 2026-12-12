@@ -118,13 +118,16 @@ export async function setRecipeCoverAction(input: z.infer<typeof PathSchema>) {
   }
 }
 
-export async function clearRecipeCoverAction(recipeId: string) {
+/** Take one import page (the recipe's own, or one kept around it) off the recipe. */
+export async function removeImportPageAction(input: z.infer<typeof PathSchema>) {
+  const parsed = PathSchema.safeParse(input);
+  if (!parsed.success) return { ok: false as const, error: "Invalid input" };
   try {
-    await recipeService.update(recipeId, { cover_image_path: null });
-    revalidatePath(`/recipes/${recipeId}`);
+    await recipeService.removeImportPage(parsed.data);
+    revalidatePath(`/recipes/${parsed.data.recipeId}`);
     return { ok: true as const };
   } catch (err) {
-    logger.error({ err }, "clearRecipeCoverAction failed");
+    logger.error({ err }, "removeImportPageAction failed");
     return { ok: false as const, error: (err as Error).message };
   }
 }

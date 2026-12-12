@@ -405,6 +405,7 @@ export const recipes = pgTable("recipes", {
 	sourceMetadata: jsonb("source_metadata").default({}).notNull(),
 	coverImagePath: text("cover_image_path"),
 	imagePaths: text("image_paths").array().default(sql`'{}'`).notNull(),
+	importPagePaths: text("import_page_paths").array().default(sql`'{}'`).notNull(),
 	nutrition: jsonb().default({}).notNull(),
 	aiMetadata: jsonb("ai_metadata").default({}).notNull(),
 	aiConfidence: numeric("ai_confidence", { precision: 4, scale:  3, mode: "number" }),

@@ -25,6 +25,8 @@ export async function persistDraftRecipe(args: {
   sourceKind: RecipeSourceKind;
   sourceUrl?: string | null;
   coverImagePath?: string | null;
+  /** Import pages around the recipe's own, kept for cropping a cover (see cover-pages.ts). */
+  importPagePaths?: string[];
   imagePaths?: string[];
   aiModel: string;
   extracted: ExtractedRecipe;
@@ -58,6 +60,7 @@ export async function persistDraftRecipe(args: {
       sourceUrl: args.sourceUrl ?? null,
       coverImagePath: args.coverImagePath ?? null,
       imagePaths: args.imagePaths ?? [],
+      importPagePaths: args.importPagePaths ?? [],
       nutrition: args.extracted.nutrition ?? {},
       // The page's own tips ("make ahead", "swap the cream for…") become the
       // recipe's Notes, shown above the method and editable on review. They used
