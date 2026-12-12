@@ -44,10 +44,7 @@ export function resolveCoverImage(recipe: {
   // is byte-equal to cover_image_path, it's that artifact — fall through to
   // the cover entry below so the URL gets signed against the right bucket.
   const firstUser = userImages[0];
-  if (
-    firstUser &&
-    firstUser !== recipe.cover_image_path
-  ) {
+  if (firstUser && firstUser !== recipe.cover_image_path) {
     return { path: firstUser, bucket: "recipe-images" };
   }
   if (recipe.cover_image_path) {
@@ -77,6 +74,28 @@ export function listRecipeImages(recipe: {
     list.push({ path: p, bucket: "recipe-images" });
   }
   if (cover && !seen.has(cover)) list.push({ path: cover, bucket: "recipe-uploads" });
+  return list;
+}
+
+/**
+ * Everything the cover editor can make a cover from: the recipe's images
+ * (`listRecipeImages`, same order, so the cover is still first) and then the
+ * import pages kept around the recipe's own page (`import_page_paths`), where a
+ * meal plan's photo of the dish usually is. Not used by the gallery: those
+ * pages are raw material for a cover, not pictures of the recipe.
+ */
+export function listCoverSources(recipe: {
+  image_paths: string[] | null;
+  cover_image_path: string | null;
+  import_page_paths?: string[] | null;
+}): CoverImageRef[] {
+  const list = listRecipeImages(recipe);
+  const seen = new Set(list.map((i) => i.path));
+  for (const p of recipe.import_page_paths ?? []) {
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    list.push({ path: p, bucket: "recipe-uploads" });
+  }
   return list;
 }
 

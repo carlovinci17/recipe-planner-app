@@ -7,8 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useSignedImage } from "@/components/recipes/use-signed-image";
 import { cn } from "@/lib/utils";
-import { listRecipeImages, type CoverImageRef } from "@/lib/recipes/cover-image";
-import { clearRecipeCoverAction, makeRecipeCoverAction } from "@/app/(app)/recipes/[id]/actions";
+import { listCoverSources, type CoverImageRef } from "@/lib/recipes/cover-image";
+import { makeRecipeCoverAction, removeImportPageAction } from "@/app/(app)/recipes/[id]/actions";
 import { CoverCropTool, type PendingCropSave } from "./cover-crop-tool";
 
 /**
@@ -27,12 +27,17 @@ export function CoverEditor({
   recipe,
   registerPendingSave,
 }: {
-  recipe: { id: string; image_paths: string[] | null; cover_image_path: string | null };
+  recipe: {
+    id: string;
+    image_paths: string[] | null;
+    cover_image_path: string | null;
+    import_page_paths?: string[] | null;
+  };
   /** See CoverCropTool: lets the form's Save also save an open crop. */
   registerPendingSave?: (save: PendingCropSave | null) => void;
 }) {
   const router = useRouter();
-  const images = listRecipeImages(recipe);
+  const images = listCoverSources(recipe);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [cropping, setCropping] = useState(false);
   const [pending, start] = useTransition();
@@ -81,9 +86,9 @@ export function CoverEditor({
     });
   }
 
-  function removeImportPage() {
+  function removeImportPage(path: string) {
     start(async () => {
-      const result = await clearRecipeCoverAction(recipe.id);
+      const result = await removeImportPageAction({ recipeId: recipe.id, path });
       if (!result.ok) {
         toast.error(result.error ?? "Couldn't remove the page");
         return;
@@ -128,7 +133,7 @@ export function CoverEditor({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={removeImportPage}
+              onClick={() => removeImportPage(selected.path)}
               disabled={pending}
               className="text-muted-foreground hover:text-destructive"
             >
@@ -139,8 +144,9 @@ export function CoverEditor({
         </div>
       ) : null}
       <p className="text-xs text-muted-foreground">
-        Cropping saves the cropped part as a new photo and makes it the cover. The image you cropped
-        from stays on the recipe.
+        Imported pages include the pages either side of the recipe — in a meal plan the photo of the
+        dish is often on one of those. Cropping saves the cropped part as a new photo and makes it
+        the cover. The image you cropped from stays on the recipe.
       </p>
     </div>
   );

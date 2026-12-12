@@ -174,6 +174,7 @@ export type Database = {
           source_metadata: Json;
           cover_image_path: string | null;
           image_paths: string[];
+          import_page_paths: string[];
           nutrition: Json;
           ai_metadata: Json;
           ai_confidence: number | null;
@@ -214,6 +215,7 @@ export type Database = {
           source_metadata?: Json;
           cover_image_path?: string | null;
           image_paths?: string[];
+          import_page_paths?: string[];
           nutrition?: Json;
           ai_metadata?: Json;
           ai_confidence?: number | null;
@@ -253,6 +255,7 @@ export type Database = {
           source_metadata?: Json;
           cover_image_path?: string | null;
           image_paths?: string[];
+          import_page_paths?: string[];
           nutrition?: Json;
           ai_metadata?: Json;
           ai_confidence?: number | null;
