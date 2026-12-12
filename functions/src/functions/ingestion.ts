@@ -38,8 +38,18 @@ function chunkPages(pages: string[]): string[][] {
   return chunks;
 }
 
+// ── PDF rendering in batches. Every request into the app (Azure Container Apps)
+//    is cut off at 240 s and the limit can't be raised; rendering is seconds per
+//    page, so a 40-page PDF in one call never finished. 8 pages leaves plenty of
+//    room even on a cold, busy container. Batches are idempotent (stable blob
+//    paths) and spend no AI tokens, so they're safe to retry. ──
+const RASTER_BATCH_PAGES = 8;
+const RASTER_RETRY = new df.RetryOptions(15_000, 2);
+
 // ── Activities: each is a thin call to an internal endpoint on the Next app. ──
 df.app.activity("prepare", { handler: (i: StartInput) => callApp("prepare", i) });
+df.app.activity("rasterizePages", { handler: (i: unknown) => callApp("rasterize-pages", i) });
+df.app.activity("savePages", { handler: (i: unknown) => callApp("save-pages", i) });
 df.app.activity("extractChunk", { handler: (i: unknown) => callApp("extract-chunk", i) });
 df.app.activity("finalizeExtraction", {
   handler: (i: unknown) => callApp("finalize-extraction", i),
@@ -53,18 +63,57 @@ df.app.activity("applySelection", { handler: (i: unknown) => callApp("apply-sele
 df.app.activity("markFailed", { handler: (i: unknown) => callApp("mark-failed", i) });
 
 // ── Orchestrator: the deterministic control flow of the ingestion pipeline. ──
-// NOTE: 6.2 covers the linear extract→persist path. The interactive skim +
-// waitForExternalEvent (24h) and the tag fan-out / source cleanup land in 6.3.
+// A step that throws (a non-2xx from the app, a request cut off at 240 s) used to
+// end the orchestration without telling the database, so the job showed "in
+// progress" until the nightly sweep. Now any throw marks the job failed at once.
 const ingestionOrchestrator: OrchestrationHandler = function* (context: OrchestrationContext) {
   const input = context.df.getInput() as StartInput;
+  try {
+    return yield* runFileIngestion(context, input);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    yield context.df.callActivity("markFailed", {
+      jobId: input.jobId,
+      error:
+        "The import stopped partway through, so nothing was saved. Try importing the file again. " +
+        `(${detail.slice(0, 300)})`,
+      reason: "step_failed",
+    });
+    return { jobId: input.jobId, recipesFound: 0 };
+  }
+};
+
+function* runFileIngestion(context: OrchestrationContext, input: StartInput) {
   const jobId = input.jobId;
 
-  // 1. Load + mark processing + rasterize.
-  const prepared = (yield context.df.callActivity("prepare", input)) as {
+  // 1. Load + mark processing. A PDF comes back as a page plan (`renderPages`),
+  //    rendered below in batches; photos and images come back already done.
+  const prepared = (yield context.df.callActivity("prepare", { ...input, planOnly: true })) as {
     pageImagePaths: string[];
+    renderPages?: number[];
+    recordPageNumbers?: boolean;
     error?: string;
   };
-  const pages = prepared.pageImagePaths ?? [];
+  let pages = prepared.pageImagePaths ?? [];
+  const renderPages = prepared.renderPages ?? [];
+  if (renderPages.length > 0) {
+    const rendered: string[] = [];
+    for (let start = 0; start < renderPages.length; start += RASTER_BATCH_PAGES) {
+      const batch = (yield context.df.callActivityWithRetry("rasterizePages", RASTER_RETRY, {
+        jobId,
+        householdId: input.householdId,
+        pageNumbers: renderPages.slice(start, start + RASTER_BATCH_PAGES),
+        startIndex: start,
+      })) as { pageImagePaths: string[] };
+      rendered.push(...batch.pageImagePaths);
+    }
+    yield context.df.callActivity("savePages", {
+      jobId,
+      pageImagePaths: rendered,
+      pageNumbers: prepared.recordPageNumbers ? renderPages : null,
+    });
+    pages = rendered;
+  }
   if (pages.length === 0) {
     // `prepare` supplies a specific message for a user-fixable mistake, such as
     // asking for page 400 of a 312-page book. Fall back to the generic one.
@@ -204,13 +253,19 @@ const ingestionOrchestrator: OrchestrationHandler = function* (context: Orchestr
     failed: failed.length,
   });
 
-  // 6. Clean up source files (best-effort), then fan out AI tagging per recipe.
-  yield context.df.callActivity("cleanup", { jobId });
-  const tagTasks = persisted.map((id) => context.df.callActivity("tagRecipe", { recipeId: id }));
-  yield context.df.Task.all(tagTasks);
+  // 6. Clean up source files, then fan out AI tagging per recipe. Both are
+  //    best-effort: the recipes are saved by now, so a throw here must not reach
+  //    the orchestrator's catch and mark a finished import as failed.
+  try {
+    yield context.df.callActivity("cleanup", { jobId });
+    const tagTasks = persisted.map((id) => context.df.callActivity("tagRecipe", { recipeId: id }));
+    yield context.df.Task.all(tagTasks);
+  } catch {
+    // Untagged recipes or leftover page images are harmless; the import succeeded.
+  }
 
   return { jobId, status: "needs_review", recipeIds: persisted };
-};
+}
 df.app.orchestration("ingestionOrchestrator", ingestionOrchestrator);
 
 // ── HTTP starter: the app POSTs here (with the internal secret) to kick off a job. ──

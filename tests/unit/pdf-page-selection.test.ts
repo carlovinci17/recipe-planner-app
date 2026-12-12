@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "node:fs";
-import { pdfBufferToPageImages } from "@/lib/ingestion/pdf-to-images";
+import { pdfBufferToPageImages, planPdfPages } from "@/lib/ingestion/pdf-to-images";
 
 /**
  * Up-front page selection for PDF import.
@@ -103,5 +103,51 @@ describe("pdfBufferToPageImages page selection", () => {
       },
     });
     expect(selected).toEqual([1, 2].slice(0, Math.min(2, documentPages)));
+  });
+});
+
+/**
+ * Batched rendering: `prepare` plans the pages without rendering, then the
+ * orchestrator renders that plan a few pages at a time (each request into Azure
+ * Container Apps is cut off at 240 s). The plan and the render must agree, or
+ * batch images land under the wrong page.
+ */
+describe("planPdfPages", () => {
+  it("plans the same pages the renderer would render", async () => {
+    let rendered: number[] = [];
+    await pdfBufferToPageImages({
+      buffer,
+      maxPages: 2,
+      onSelection: (info) => {
+        rendered = info.selected;
+      },
+    });
+    const plan = await planPdfPages({ buffer, maxPages: 2 });
+    expect(plan.selected).toEqual(rendered);
+    expect(plan.documentPages).toBe(documentPages);
+  });
+
+  it("drops out-of-range pages from an explicit selection", async () => {
+    const plan = await planPdfPages({ buffer, pageNumbers: [3, 1, 999, 1] });
+    expect(plan.selected).toEqual([1, 3].filter((n) => n <= documentPages));
+  });
+
+  it("leaves the caller's buffer usable for a later render", async () => {
+    await planPdfPages({ buffer, maxPages: 1 });
+    const images = await pdfBufferToPageImages({ buffer, pageNumbers: [1] });
+    expect(images).toHaveLength(1);
+  });
+
+  it("batches stitch back into the full render, page for page", async () => {
+    const plan = await planPdfPages({ buffer, maxPages: 3 });
+    const whole = await pdfBufferToPageImages({ buffer, pageNumbers: plan.selected });
+    const batched: Buffer[] = [];
+    for (let i = 0; i < plan.selected.length; i += 2) {
+      batched.push(
+        ...(await pdfBufferToPageImages({ buffer, pageNumbers: plan.selected.slice(i, i + 2) })),
+      );
+    }
+    expect(batched).toHaveLength(whole.length);
+    batched.forEach((img, i) => expect(img.equals(whole[i]!)).toBe(true));
   });
 });
