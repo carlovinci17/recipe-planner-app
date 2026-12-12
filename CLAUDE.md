@@ -153,12 +153,13 @@ thin — it owns control flow only. Every unit of real work is an activity that 
 `app/api/internal/ingestion/*`, where the app's dependencies and env already work. The two
 sides authenticate with `INGESTION_INTERNAL_SECRET`, because the Functions host has no session.
 
-The file flow: `prepare` (load job, mark processing, rasterize pages with pdfjs + sharp) →
-`skim` (cheap title-only pass) → `waitForExternalEvent("skimSelection")`, where the
-orchestration **dehydrates** while the user picks recipes — no compute, no tokens, up to 24h →
-`applySelection` → chunked `extractChunk` (5 pages, 1 overlapping) → `finalizeExtraction` →
-`persistRecipe` fan-out → `finalizeJob` → `cleanup` → `tagRecipe` fan-out. User approval at
-`/recipes/[id]/review` flips the recipe to `published`.
+The file flow: `prepare` (load job, mark processing; for a PDF, plan which pages to render) →
+`rasterizePages` in batches of 8 → `savePages` → `skim` (cheap title-only pass) →
+`waitForExternalEvent("skimSelection")`, where the orchestration **dehydrates** while the user
+picks recipes — no compute, no tokens, up to 24h → `applySelection` → chunked `extractChunk`
+(5 pages, 1 overlapping) → `finalizeExtraction` → `persistRecipe` fan-out → `finalizeJob` →
+`cleanup` → `tagRecipe` fan-out. User approval at `/recipes/[id]/review` flips the recipe to
+`published`.
 
 When touching it:
 
@@ -166,11 +167,17 @@ When touching it:
   resume, so no `Date.now()`, no `Math.random()`, no I/O outside `callActivity`. Use
   `context.df.currentUtcDateTime`.
 - Activities must be **idempotent** — a replay can re-run one. Storage writes use stable paths.
+- **Every request into the app is cut off at 240 seconds** (Azure Container Apps ingress; not
+  configurable). An activity that might run longer must be split — that is why PDF pages render
+  in batches of 8 rather than in `prepare`. A 40-page PDF in one call never finished.
+- Any activity that throws is caught by the orchestrator, which marks the job failed with the
+  reason. Before that, a throw ended the orchestration silently and the job sat in `processing`
+  until the nightly sweep.
 - Persist errors are caught *inside* the activity and returned as tagged results; letting them
   throw would retry the whole extraction and re-burn tokens.
 - `prepare` returns `{ pageImagePaths: [], error }` for a user-fixable mistake (a page range the
-  PDF cannot satisfy) rather than a non-2xx. A non-2xx throws inside the activity and leaves the
-  job stuck in `processing` with no explanation.
+  PDF cannot satisfy) rather than a non-2xx, so the user sees that specific message instead of
+  the orchestrator's generic "stopped partway through".
 - Keep activity payloads minimal — ids only; fetch the rest from the database inside the step.
 - `ingestion_events` rows are the per-job audit log; token usage and estimated cost live on the
   job row.

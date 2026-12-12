@@ -2,7 +2,11 @@ import type { NextRequest } from "next/server";
 import { assertInternalSecret } from "@/lib/ingestion/internal-endpoint";
 import { ingestionStore } from "@/lib/ingestion/store";
 import { ingestionStorage } from "@/lib/ingestion/storage";
-import { PAGE_IMAGE_WIDTH, pdfBufferToPageImages } from "@/lib/ingestion/pdf-to-images";
+import {
+  PAGE_IMAGE_WIDTH,
+  pdfBufferToPageImages,
+  planPdfPages,
+} from "@/lib/ingestion/pdf-to-images";
 import { logger } from "@/lib/logger";
 
 // Rasterizing a PDF can take a while; Node runtime + long budget (mirrors the Inngest route).
@@ -19,15 +23,23 @@ export async function POST(req: NextRequest) {
   const deny = assertInternalSecret(req);
   if (deny) return deny;
 
-  const { jobId, householdId, bulkMode, maxPages, startPage, pageNumbers } = (await req.json()) as {
-    jobId: string;
-    householdId: string;
-    bulkMode?: boolean;
-    maxPages?: number;
-    startPage?: number;
-    /** Explicit 1-based pages the user picked, e.g. [2,5,6,7,8]. */
-    pageNumbers?: number[];
-  };
+  const { jobId, householdId, bulkMode, maxPages, startPage, pageNumbers, planOnly } =
+    (await req.json()) as {
+      jobId: string;
+      householdId: string;
+      bulkMode?: boolean;
+      maxPages?: number;
+      startPage?: number;
+      /** Explicit 1-based pages the user picked, e.g. [2,5,6,7,8]. */
+      pageNumbers?: number[];
+      /**
+       * Sent by orchestrators that render PDFs in batches (`rasterize-pages`):
+       * plan which pages to render and return them as `renderPages` instead of
+       * rendering here. Opt-in so an orchestrator deployed before this change
+       * keeps getting rendered pages.
+       */
+      planOnly?: boolean;
+    };
 
   const job = await ingestionStore.getJob(jobId);
   if (!job) return Response.json({ error: `Job ${jobId} not found` }, { status: 404 });
@@ -67,7 +79,38 @@ export async function POST(req: NextRequest) {
       path: job.storage_path,
     });
     const isPdf = job.source_kind === "pdf" || job.storage_path.toLowerCase().endsWith(".pdf");
-    if (isPdf) {
+    if (isPdf && planOnly) {
+      const plan = await planPdfPages({
+        buffer: buf,
+        maxPages: renderMaxPages,
+        pageNumbers: selection.length > 0 ? selection : undefined,
+      });
+      if (selection.length > 0 && plan.selected.length === 0) {
+        const asked = selection[0];
+        return Response.json({
+          pageImagePaths: [],
+          error: `This PDF has ${plan.documentPages} page${plan.documentPages === 1 ? "" : "s"}, so page ${asked} doesn't exist. Check the page numbers and try again.`,
+        });
+      }
+      if (selection.length > 0 && plan.selected.length < selection.length) {
+        logger.warn(
+          {
+            jobId,
+            requested: selection.length,
+            rendered: plan.selected.length,
+            documentPages: plan.documentPages,
+          },
+          "prepare: some requested pages are beyond the end of the PDF",
+        );
+      }
+      // The orchestrator renders these in batches, then calls `save-pages`.
+      return Response.json({
+        pageImagePaths: [],
+        renderPages: plan.selected,
+        // Same rule as below: only a narrowing selection records book pages.
+        recordPageNumbers: selection.length > 0,
+      });
+    } else if (isPdf) {
       const images = await pdfBufferToPageImages({
         buffer: buf,
         maxPages: renderMaxPages,

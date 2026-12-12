@@ -11,6 +11,52 @@ import sharp from "sharp";
 export const PAGE_IMAGE_WIDTH = 2000;
 
 /**
+ * The 1-based pages to render: an explicit selection (deduped, sorted, out-of-range
+ * entries dropped), or the leading run up to `maxPages`. Pure — shared by the
+ * renderer and by `planPdfPages`, so a plan and its render can never disagree.
+ */
+export function selectPdfPages(
+  documentPages: number,
+  opts: { maxPages: number; pageNumbers?: number[] },
+): number[] {
+  return opts.pageNumbers && opts.pageNumbers.length > 0
+    ? Array.from(new Set(opts.pageNumbers))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= documentPages)
+        .sort((a, b) => a - b)
+    : Array.from({ length: Math.min(documentPages, opts.maxPages) }, (_, i) => i + 1);
+}
+
+/**
+ * Which pages a render would produce, without rendering any. Opening a PDF is
+ * fast; rendering is the slow part (seconds per page), so the pipeline plans
+ * first and then renders in small batches — one request rendering a whole
+ * 40-page PDF ran past the 240-second limit on every HTTP request into Azure
+ * Container Apps and left the job stuck.
+ */
+export async function planPdfPages(args: {
+  buffer: ArrayBuffer | Uint8Array;
+  maxPages?: number;
+  pageNumbers?: number[];
+}): Promise<{ selected: number[]; documentPages: number }> {
+  const pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs") =
+    await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const buf = args.buffer;
+  const data: Uint8Array =
+    buf instanceof ArrayBuffer ? new Uint8Array(buf.slice(0)) : new Uint8Array(buf);
+  const doc = await pdfjs.getDocument({ data, useSystemFonts: true, disableFontFace: true })
+    .promise;
+  try {
+    const selected = selectPdfPages(doc.numPages, {
+      maxPages: args.maxPages ?? 25,
+      pageNumbers: args.pageNumbers,
+    });
+    return { selected, documentPages: doc.numPages };
+  } finally {
+    await doc.destroy();
+  }
+}
+
+/**
  * Convert a PDF buffer into one JPEG image per page.
  *
  * Strategy: use pdfjs-dist's `getDocument` to render each page to a canvas,
@@ -55,9 +101,8 @@ export async function pdfBufferToPageImages(args: {
   const maxPages = args.maxPages ?? 25;
 
   // pdfjs-dist legacy build is the safest one for server contexts
-  const pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs") = await import(
-    "pdfjs-dist/legacy/build/pdf.mjs"
-  );
+  const pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs") =
+    await import("pdfjs-dist/legacy/build/pdf.mjs");
 
   // pdfjs-dist explicitly rejects Node's Buffer (`instanceof Buffer` check)
   // even though Buffer extends Uint8Array. Force a plain Uint8Array view —
@@ -75,13 +120,7 @@ export async function pdfBufferToPageImages(args: {
   });
   const doc = await loadingTask.promise;
 
-  // Either an explicit selection, or the leading run up to the cap.
-  const selected =
-    args.pageNumbers && args.pageNumbers.length > 0
-      ? Array.from(new Set(args.pageNumbers))
-          .filter((n) => Number.isInteger(n) && n >= 1 && n <= doc.numPages)
-          .sort((a, b) => a - b)
-      : Array.from({ length: Math.min(doc.numPages, maxPages) }, (_, i) => i + 1);
+  const selected = selectPdfPages(doc.numPages, { maxPages, pageNumbers: args.pageNumbers });
 
   args.onSelection?.({ selected, documentPages: doc.numPages });
 
