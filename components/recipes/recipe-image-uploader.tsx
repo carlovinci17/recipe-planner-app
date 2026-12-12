@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useDropzone } from "react-dropzone";
 import { Loader2, Star, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { useSignedImage } from "@/components/recipes/use-signed-image";
 import { uploadViaServer } from "@/components/recipes/upload-via-server";
 import {
@@ -23,8 +22,8 @@ type Props = {
 };
 
 /**
- * Drop-or-click image uploader for a recipe. Uses signed PUT URLs straight to
- * Supabase Storage (no Next.js bytes proxy). image_paths[0] is the displayed
+ * Drop-or-click image uploader for a recipe. Files go to Azure Blob through
+ * /api/storage/upload (see uploadViaServer). image_paths[0] is the displayed
  * cover; users can promote any other image to cover.
  */
 export function RecipeImageUploader({ recipeId, householdId, initialPaths }: Props) {
@@ -156,8 +155,18 @@ function RecipeImageThumb({
     resize: "cover",
     quality: 75,
   });
+  // Delete is permanent (the blob goes too), so the first tap arms it and the
+  // second confirms. Leaving the button disarms it.
+  const [confirming, setConfirming] = useState(false);
+
+  // Controls sit in the corners and are always visible: a hover-only overlay
+  // can't be reached on a touch screen, and a centred button row overflowed
+  // the ~90px tiles on narrow layouts.
+  const chip =
+    "absolute flex h-8 items-center justify-center gap-1 rounded-full shadow-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
   return (
-    <div className="group relative aspect-square overflow-hidden rounded-md border bg-muted">
+    <div className="relative aspect-square overflow-hidden rounded-md border bg-muted">
       {url ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={url} alt="Recipe" className="h-full w-full object-cover" />
@@ -166,17 +175,32 @@ function RecipeImageThumb({
         <div className="absolute left-1 top-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium uppercase text-primary-foreground">
           Cover
         </div>
-      ) : null}
-      <div className="absolute inset-0 flex items-center justify-center gap-1 bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
-        {!isCover ? (
-          <Button type="button" size="sm" variant="secondary" onClick={onSetCover}>
-            <Star className="mr-1 h-3.5 w-3.5" /> Cover
-          </Button>
-        ) : null}
-        <Button type="button" size="sm" variant="destructive" onClick={onRemove}>
-          <Trash2 className="h-3.5 w-3.5" />
-        </Button>
-      </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onSetCover}
+          aria-label="Make this the cover"
+          title="Make this the cover"
+          className={`${chip} left-1 top-1 w-8 bg-background/90 text-foreground hover:bg-background`}
+        >
+          <Star className="h-4 w-4" />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => (confirming ? onRemove() : setConfirming(true))}
+        onBlur={() => setConfirming(false)}
+        aria-label={confirming ? "Tap again to delete this image" : "Delete image"}
+        title={confirming ? "Tap again to delete" : "Delete image"}
+        className={`${chip} right-1 top-1 ${
+          confirming
+            ? "bg-destructive px-2.5 text-xs font-medium text-destructive-foreground"
+            : "w-8 bg-background/90 text-destructive hover:bg-background"
+        }`}
+      >
+        <Trash2 className="h-4 w-4" />
+        {confirming ? "Delete" : null}
+      </button>
     </div>
   );
 }
