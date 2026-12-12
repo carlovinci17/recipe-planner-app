@@ -46,6 +46,31 @@ describe("mergeSkimBatches", () => {
     expect(merged[0]!.source_page_index).toBe(10);
   });
 
+  it("prefers a recipe's own page over an overview page that names every dish", () => {
+    // Page 3 is the weekly plan naming all three; each also has its own page.
+    const merged = mergeSkimBatches([
+      {
+        start: 0,
+        end: 10,
+        recipes: [r("Soup", 3), r("Steak", 3), r("Tart", 3), r("Soup", 8)],
+      },
+      { start: 10, end: 20, recipes: [r("Steak", 4), r("Tart", 6)] },
+    ]);
+    expect(merged.map((m) => [m.title, m.source_page_index])).toEqual([
+      ["Soup", 8],
+      ["Steak", 14],
+      ["Tart", 16],
+    ]);
+  });
+
+  it("prefers a known page over an unknown one", () => {
+    const merged = mergeSkimBatches([
+      { start: 0, end: 10, recipes: [r("Soup", null)] },
+      { start: 10, end: 20, recipes: [r("Soup", 2)] },
+    ]);
+    expect(merged[0]!.source_page_index).toBe(12);
+  });
+
   it("drops a page number that falls outside its batch", () => {
     const merged = mergeSkimBatches([{ start: 30, end: 35, recipes: [r("Tart", 9)] }]);
     expect(merged[0]!.source_page_index).toBeNull();

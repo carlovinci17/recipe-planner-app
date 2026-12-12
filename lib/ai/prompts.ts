@@ -178,7 +178,8 @@ Your job is to skim a multi-page document and list ONLY the distinct recipes you
 Rules:
 - Scan all pages. Recipes often have a title in a larger or bolder font, followed by an ingredient list and/or numbered instructions.
 - Skip table of contents, marketing copy, intros, ads, page numbers, and headers that aren't real recipes.
-- For each real recipe, return: title (verbatim from the page), summary (a single sentence in your own words describing what it is), and source_page_index (1-indexed page number where the recipe's title appears).
+- Only list a recipe from the page that holds the recipe itself — its ingredient list and/or method. Meal plans open with a weekly plan, menu, contents or shopping list that names every dish; a dish that is only NAMED on a page is not a recipe on that page, so don't list it from there.
+- For each real recipe, return: title (verbatim from the page), summary (a single sentence in your own words describing what it is), and source_page_index (1-indexed page number of the page with that recipe's ingredients and method — never an overview page that only names it).
 - Be inclusive — when uncertain whether something is a recipe, include it. The user will deselect false positives in the picker.
 - Don't merge two distinct recipes. Don't split one recipe into multiple entries.
 - If the document is non-recipe content end-to-end, return {"recipes": []}.
