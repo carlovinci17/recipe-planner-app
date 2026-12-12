@@ -30,6 +30,13 @@ import { logger } from "@/lib/logger";
 
 const MAX_IN_FLIGHT = 3;
 
+/**
+ * How long a claimed file (status `queued`, no job yet) counts as starting.
+ * Starting one takes seconds (download from Drive, upload, start the
+ * orchestration); anything older without a job is a dead claim or a deleted job.
+ */
+const CLAIM_GRACE = sql`interval '10 minutes'`;
+
 type FolderRow = typeof driveFolders.$inferSelect;
 
 async function db() {
@@ -86,6 +93,8 @@ export async function listFolder(folder: FolderRow): Promise<{
 
     // A file whose job was deleted (e.g. removed from Recent imports) would sit
     // as "queued" forever and never be looked at again — put it back in line.
+    // Not one claimed moments ago by `queueFiles`, which is queued with no job
+    // *yet*: un-claiming that would let it start twice.
     await d
       .update(driveFiles)
       .set({ status: "pending", error: null, updatedAt: sql`now()` })
@@ -94,6 +103,7 @@ export async function listFolder(folder: FolderRow): Promise<{
           eq(driveFiles.folderId, folder.id),
           eq(driveFiles.status, "queued"),
           isNull(driveFiles.jobId),
+          sql`${driveFiles.updatedAt} < now() - ${CLAIM_GRACE}`,
         ),
       );
 
@@ -118,24 +128,49 @@ export async function listFolder(folder: FolderRow): Promise<{
   }
 }
 
-/** Jobs started by the sync that are still working (not parked on the picker). */
+/**
+ * Files the sync has started that are still working (not parked on the picker),
+ * plus files claimed in the last few seconds whose job doesn't exist yet — on
+ * another copy of the app, mid-start — so two copies can't both fill the slots.
+ */
 async function inFlightCount(): Promise<number> {
   const d = await db();
   const [row] = await d
     .select({ n: sql<number>`count(*)::int` })
     .from(driveFiles)
-    .innerJoin(ingestionJobs, eq(ingestionJobs.id, driveFiles.jobId))
+    .leftJoin(ingestionJobs, eq(ingestionJobs.id, driveFiles.jobId))
     .where(
       and(
         eq(driveFiles.status, "queued"),
-        inArray(ingestionJobs.status, ["draft", "processing"]),
-        // A cookbook waiting for the user to pick recipes costs nothing while it
-        // waits — it must not hold a slot, or one unanswered picker stalls the sync.
-        sql`not (${ingestionJobs.skimResults} is not null
-              and ${ingestionJobs.skimResults} -> 'selected_titles' is null)`,
+        or(
+          and(isNull(driveFiles.jobId), sql`${driveFiles.updatedAt} >= now() - ${CLAIM_GRACE}`),
+          and(
+            inArray(ingestionJobs.status, ["draft", "processing"]),
+            // A cookbook waiting for the user to pick recipes costs nothing while it
+            // waits — it must not hold a slot, or one unanswered picker stalls the sync.
+            sql`not (${ingestionJobs.skimResults} is not null
+                  and ${ingestionJobs.skimResults} -> 'selected_titles' is null)`,
+          ),
+        ),
       ),
     );
   return row?.n ?? 0;
+}
+
+/**
+ * Take a pending file for this run, atomically: only one caller's update can
+ * still see it `pending`, so only one starts it. The app runs as more than one
+ * copy (replica) under load, and the in-process guard in `startNextDriveFiles`
+ * can't see the other copies — two of them both started the same file.
+ */
+async function claimPending(fileRowId: string): Promise<boolean> {
+  const d = await db();
+  const claimed = await d
+    .update(driveFiles)
+    .set({ status: "queued", jobId: null, error: null, updatedAt: sql`now()` })
+    .where(and(eq(driveFiles.id, fileRowId), eq(driveFiles.status, "pending")))
+    .returning({ id: driveFiles.id });
+  return claimed.length > 0;
 }
 
 async function queueOne(
@@ -226,7 +261,13 @@ export async function queueFiles(): Promise<{ queued: number; failed: number }> 
     .orderBy(asc(driveFiles.createdAt))
     .limit(capacity);
   let failed = 0;
+  let skipped = 0;
   for (const { file, folder } of rows) {
+    // Another copy of the app got there first — it's starting this one.
+    if (!(await claimPending(file.id))) {
+      skipped++;
+      continue;
+    }
     await queueOne(file, folder);
     const [after] = await d
       .select({ status: driveFiles.status })
@@ -234,7 +275,7 @@ export async function queueFiles(): Promise<{ queued: number; failed: number }> 
       .where(eq(driveFiles.id, file.id));
     if (after?.status === "failed") failed++;
   }
-  return { queued: rows.length - failed, failed };
+  return { queued: rows.length - failed - skipped, failed };
 }
 
 let queueRun: Promise<void> | null = null;
@@ -247,9 +288,9 @@ let queueAgain = false;
  * folder through, three files at a time, with no timer.
  *
  * Never throws: a queueing problem must not fail the import step that called
- * it. One run at a time per process, so two jobs finishing together can't both
- * start the same pending file; a call that arrives mid-run makes it go round
- * once more instead. A file that fails to start frees its slot straight away,
+ * it. One run at a time per process, and `claimPending` stops two processes
+ * (replicas) starting the same pending file; a call that arrives mid-run makes
+ * it go round once more instead. A file that fails to start frees its slot straight away,
  * so the run goes round again for the next one.
  */
 export function startNextDriveFiles(): Promise<void> {
