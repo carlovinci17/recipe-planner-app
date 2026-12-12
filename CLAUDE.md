@@ -154,7 +154,8 @@ thin — it owns control flow only. Every unit of real work is an activity that 
 sides authenticate with `INGESTION_INTERNAL_SECRET`, because the Functions host has no session.
 
 The file flow: `prepare` (load job, mark processing; for a PDF, plan which pages to render) →
-`rasterizePages` in batches of 8 → `savePages` → `skim` (cheap title-only pass) →
+`rasterizePages` in batches of 8 → `savePages` → `skim` (cheap title-only pass, 10 pages per AI
+call, run side by side and merged — `lib/ingestion/skim-batches.ts`) →
 `waitForExternalEvent("skimSelection")`, where the orchestration **dehydrates** while the user
 picks recipes — no compute, no tokens, up to 24h → `applySelection` → chunked `extractChunk`
 (5 pages, 1 overlapping) → `finalizeExtraction` → `persistRecipe` fan-out → `finalizeJob` →
@@ -205,11 +206,16 @@ The folder's Drive owner must be a household member.
 
 **Recipe images and covers** (`lib/recipes/cover-image.ts`, `components/recipes/cover-editor.tsx`).
 A recipe's images are its photos (`image_paths`, `recipe-images`; `image_paths[0]` is the cover)
-plus the one import page kept after cleanup (`cover_image_path`, `recipe-uploads`).
-`listRecipeImages()` is the single ordering — gallery, cover editor and `resolveCoverImage`
-agree on it. The cover editor lives **only in Edit** (and the review screen, the same form) —
-not on the recipe page or in Recent imports. It works from those images only, never the import job (whose other
-pages are deleted by the cleanup step). Cropping (`recipeService.cropCover`) saves a new
+plus the import page it was read from (`cover_image_path`, `recipe-uploads`).
+`listRecipeImages()` is the single ordering — gallery and `resolveCoverImage` agree on it.
+Cleanup also keeps the **2 pages either side** of each recipe's page (`import_page_paths`), because
+a meal plan's photo of the dish is usually on a neighbouring page; the rule lives in
+`lib/ingestion/cover-pages.ts`, shared by `persist-recipe` and `cleanup`. They are cover
+material only: the cover editor lists them via `listCoverSources()`, the gallery never shows them.
+A recipe's page comes from the **skim** (`recipePageIndex`), not the extraction: extraction sees
+5 pages at a time and numbers them within the chunk. The cover editor lives **only in Edit** (and the review screen, the same form) —
+not on the recipe page or in Recent imports. It works from those images and kept pages only, never the import job
+(whose other pages are deleted by the cleanup step). Cropping (`recipeService.cropCover`) saves a new
 `cover-crop-*.webp` photo at the front of `image_paths`; the source image is left on the recipe.
 It checks the source belongs to the recipe — keep that check. Import pages are stored
 `PAGE_IMAGE_WIDTH` (2000px) wide so crops stay sharp. Stored paths are never overwritten, which

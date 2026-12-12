@@ -7,7 +7,7 @@ import { runInUserTx } from "./user-tx";
 import type { Tables, UpdateTables } from "@/types/database.types";
 import {
   cropRegionPx,
-  listRecipeImages,
+  listCoverSources,
   type CoverImageRef,
   type CropPercent,
 } from "@/lib/recipes/cover-image";
@@ -298,7 +298,7 @@ export const recipeService = {
     crop: CropPercent;
   }): Promise<string> {
     const { recipe } = await getRecipeById(args.recipeId);
-    const own = listRecipeImages(recipe).some(
+    const own = listCoverSources(recipe).some(
       (img) => img.path === args.source.path && img.bucket === args.source.bucket,
     );
     if (!own) throw new Error("That image isn't part of this recipe.");
@@ -341,6 +341,24 @@ export const recipeService = {
    * front of `image_paths`; the import page (a different bucket) is copied in
    * as a full-size "crop", since photos always win over it as the cover.
    */
+  /**
+   * Take an import page off the recipe: the recipe's own page (`cover_image_path`)
+   * or one of the pages kept around it (`import_page_paths`). The blob is left
+   * alone, as "Remove imported page" always did.
+   */
+  async removeImportPage(args: { recipeId: string; path: string }): Promise<void> {
+    const { recipe } = await getRecipeById(args.recipeId);
+    if (recipe.cover_image_path === args.path) {
+      await recipeService.update(args.recipeId, { cover_image_path: null });
+      return;
+    }
+    const pages = recipe.import_page_paths ?? [];
+    if (!pages.includes(args.path)) throw new Error("That page isn't part of this recipe.");
+    await recipeService.update(args.recipeId, {
+      import_page_paths: pages.filter((p) => p !== args.path),
+    });
+  },
+
   async makeCover(args: { recipeId: string; source: CoverImageRef }): Promise<void> {
     if (args.source.bucket === "recipe-images") {
       const { recipe } = await getRecipeById(args.recipeId);
@@ -480,6 +498,7 @@ async function getRecipeById(recipeId: string): Promise<RecipeDetail> {
         source_metadata: recipes.sourceMetadata,
         cover_image_path: recipes.coverImagePath,
         image_paths: recipes.imagePaths,
+        import_page_paths: recipes.importPagePaths,
         nutrition: recipes.nutrition,
         ai_metadata: recipes.aiMetadata,
         ai_confidence: recipes.aiConfidence,

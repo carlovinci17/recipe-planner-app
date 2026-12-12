@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { recipePageIndex, recipePagePaths } from "@/lib/ingestion/cover-pages";
 import { assertInternalSecret } from "@/lib/ingestion/internal-endpoint";
 import { ingestionStore } from "@/lib/ingestion/store";
 import { persistDraftRecipe } from "@/lib/ingestion/persist-recipe";
@@ -29,14 +30,21 @@ export async function POST(req: NextRequest) {
 
   const pageImagePaths = job.page_image_paths ?? [];
   // Batch source override the user typed in the skim dialog wins over the job's URL.
-  const override = (job.skim_results as { source_override?: { name?: string | null; url?: string | null } } | null)
-    ?.source_override;
+  const override = (
+    job.skim_results as { source_override?: { name?: string | null; url?: string | null } } | null
+  )?.source_override;
   try {
-    const coverImagePath = (() => {
-      const pi = recipe.source_page_index;
-      if (pi && pi >= 1 && pi <= pageImagePaths.length) return pageImagePaths[pi - 1] ?? null;
-      return pageImagePaths[0] ?? null;
-    })();
+    // The recipe's own page is the cover; the pages either side are kept too,
+    // because a meal plan's photo of the dish is usually on a neighbouring page.
+    const skimRecipes = (
+      job.skim_results as {
+        recipes?: Array<{ title: string; source_page_index?: number | null }>;
+      } | null
+    )?.recipes;
+    const { cover: coverImagePath, nearby: importPagePaths } = recipePagePaths(
+      pageImagePaths,
+      recipePageIndex(recipe, skimRecipes),
+    );
 
     const id = await persistDraftRecipe({
       householdId: job.household_id,
@@ -45,6 +53,7 @@ export async function POST(req: NextRequest) {
       sourceUrl: override?.url ?? job.source_url,
       sourceName: override?.name ?? null,
       coverImagePath,
+      importPagePaths,
       imagePaths: [],
       aiModel: job.ai_model ?? "",
       extracted: recipe,

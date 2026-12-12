@@ -4,12 +4,14 @@ import { ingestionStore } from "@/lib/ingestion/store";
 import { ingestionStorage } from "@/lib/ingestion/storage";
 import { logger } from "@/lib/logger";
 import type { ExtractedRecipe } from "@/lib/ai/schemas";
+import { recipePageIndex, recipePagePaths } from "@/lib/ingestion/cover-pages";
 
 export const runtime = "nodejs";
 
 /**
  * Internal ingestion step (Module 6): the recipe data is now in Postgres, so
- * delete the original source file and any page renders NOT used as a cover.
+ * delete the original source file and every page render that isn't a recipe's
+ * own page or one of the pages either side of it (kept for picking a cover).
  * Best-effort — a failure here never fails the job.
  */
 export async function POST(req: NextRequest) {
@@ -27,14 +29,20 @@ export async function POST(req: NextRequest) {
   const toDelete: string[] = [];
   if (job.storage_path) toDelete.push(job.storage_path);
 
-  const usedAsCovers = new Set(
-    normalized.map((r) => {
-      const pi = r.source_page_index;
-      if (pi && pi >= 1 && pi <= pageImagePaths.length) return pageImagePaths[pi - 1]!;
-      return pageImagePaths[0]!;
-    }),
-  );
-  for (const p of pageImagePaths) if (!usedAsCovers.has(p)) toDelete.push(p);
+  // Keep each recipe's own page and the pages either side of it (the same
+  // rule persist-recipe used to record them); delete the rest.
+  const skimRecipes = (
+    job.skim_results as {
+      recipes?: Array<{ title: string; source_page_index?: number | null }>;
+    } | null
+  )?.recipes;
+  const kept = new Set<string>();
+  for (const r of normalized) {
+    const { cover, nearby } = recipePagePaths(pageImagePaths, recipePageIndex(r, skimRecipes));
+    if (cover) kept.add(cover);
+    for (const p of nearby) kept.add(p);
+  }
+  for (const p of pageImagePaths) if (!kept.has(p)) toDelete.push(p);
 
   if (toDelete.length === 0) return Response.json({ ok: true, deleted: 0 });
 
