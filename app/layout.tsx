@@ -4,6 +4,7 @@ import { Toaster } from "sonner";
 import { ThemeProvider } from "next-themes";
 import { cn } from "@/lib/utils";
 import { ServiceWorker } from "@/components/shell/service-worker";
+import { StaleDeployReload } from "@/components/shell/stale-deploy-reload";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
@@ -45,6 +46,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
           <Toaster richColors position="bottom-center" closeButton />
           <ServiceWorker />
+          <StaleDeployReload />
         </ThemeProvider>
       </body>
     </html>
