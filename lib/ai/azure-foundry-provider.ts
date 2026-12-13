@@ -28,6 +28,17 @@ const OUTPUT_CENTS_PER_TOKEN = 2.0 / 1_000_000 * 100;
 /** gpt-5 / o-series deployments are reasoning models: no sampling params, take `reasoning_effort`. */
 const isReasoningDeployment = (name: string) => /^(gpt-5|o\d)/.test(name) && !name.startsWith("gpt-5-chat");
 
+/**
+ * Extra tokens a reasoning model gets for thinking, on top of the caller's
+ * `maxOutputTokens`. On gpt-5 models the reasoning counts toward
+ * `max_completion_tokens`, and callers size their budget for the ANSWER (they
+ * were written for Claude, where it's the answer alone). Tagging asked for 600:
+ * gpt-5-mini spent all of it reasoning and returned no content three times
+ * running, so 21 of 32 recipes imported on 2026-12-13 got no tags. Unused
+ * budget costs nothing, so the headroom is generous.
+ */
+const REASONING_HEADROOM_TOKENS = 4000;
+
 let _client: AzureOpenAI | undefined;
 function getClient(): AzureOpenAI {
   if (!_client) {
@@ -107,13 +118,15 @@ export const azureFoundryProvider: AIProvider = {
         });
       }
 
+      const reasoning = isReasoningDeployment(model);
       const response = await client.chat.completions.create({
         model,
         messages: convo,
         // Reasoning tokens count toward this budget on gpt-5 models.
-        max_completion_tokens: opts.maxOutputTokens ?? 4000,
+        max_completion_tokens:
+          (opts.maxOutputTokens ?? 4000) + (reasoning ? REASONING_HEADROOM_TOKENS : 0),
         response_format: { type: "json_object" },
-        ...(isReasoningDeployment(model)
+        ...(reasoning
           ? { reasoning_effort: "low" as const }
           : opts.temperature !== undefined
             ? { temperature: opts.temperature }
@@ -136,7 +149,15 @@ export const azureFoundryProvider: AIProvider = {
       const text = response.choices[0]?.message?.content;
       if (!text) {
         lastError = "Response had no content";
-        logger.warn({ schemaName: opts.schemaName, attempt }, "foundry returned no content");
+        logger.warn(
+          {
+            schemaName: opts.schemaName,
+            attempt,
+            finishReason: response.choices[0]?.finish_reason,
+            reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens,
+          },
+          "foundry returned no content",
+        );
         continue;
       }
 
