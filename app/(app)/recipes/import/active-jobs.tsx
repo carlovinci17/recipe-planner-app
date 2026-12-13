@@ -742,6 +742,8 @@ export function ActiveJobs({
         const defaultName = defaultUrl ? getSourceName(defaultUrl) : null;
         return (
           <SkimPreviewDialog
+            // A different file starts with its own choices.
+            key={skimDialogJobId ?? "none"}
             jobId={skimDialogJobId ?? ""}
             recipes={activeJob ? readSkimState(activeJob).recipes : []}
             sourcePages={activeJob?.page_image_paths ?? []}
