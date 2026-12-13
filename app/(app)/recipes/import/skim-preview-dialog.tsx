@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -102,16 +102,26 @@ export function SkimPreviewDialog({
   const [sourceUrl, setSourceUrl] = useState<string>(defaultSourceUrl ?? "");
   const [committing, startCommit] = useTransition();
 
-  // Re-sync selection + defaults when the dialog opens for a new job. The
-  // defaults only re-apply on (re)open so partial typing doesn't get wiped
-  // mid-edit by an incidental re-render.
+  // Reset selection + source fields only when the dialog OPENS, or when the
+  // recipe list's length changes (it arrived after opening). Not on every new
+  // `recipes` array: the import page refetches on every realtime event from any
+  // job, which hands over a fresh array every few seconds while other files
+  // import — and that wiped the user's choices mid-review (2026-12-13).
+  const wasOpen = useRef(false);
+  const recipeCount = recipes.length;
   useEffect(() => {
-    if (open) {
-      setChoices(defaultChoices(recipes));
+    const opening = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (!open) return;
+    if (opening) {
       setSourceName(defaultSourceName ?? "");
       setSourceUrl(defaultSourceUrl ?? "");
     }
-  }, [open, recipes, defaultSourceName, defaultSourceUrl]);
+    setChoices((prev) => (opening || prev.length !== recipeCount ? defaultChoices(recipes) : prev));
+    // `recipes` and the defaults are read only when opening or when the count
+    // changes; depending on them would reintroduce the reset on every refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, recipeCount]);
 
   function choose(idx: number, choice: SkimChoice) {
     setChoices((prev) => prev.map((c, i) => (i === idx ? choice : c)));
