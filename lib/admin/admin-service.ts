@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { ingestionJobs, recipes } from "@/lib/db/schema";
 import { ingestionStorage } from "@/lib/ingestion/storage";
 import { blobStorage } from "@/lib/storage/blob";
-import { suggestCover, tagRecipe } from "@/lib/ai/recipe-extraction";
+import { scanRecipeImage, suggestCover, tagRecipe } from "@/lib/ai/recipe-extraction";
 import { recipeService } from "@/lib/services/recipe-service";
 import { getRecipeForTagging } from "@/lib/ingestion/persist-recipe";
 import { logger } from "@/lib/logger";
@@ -11,11 +11,16 @@ import {
   coverCandidatePages,
   fillEmptyOnly,
   findDuplicateGroups,
+  imageStatus,
+  recipeImages,
   jobFolder,
   normalizeCoverBox,
   tightenToPhoto,
   pickPagesToDelete,
   recipeIssues,
+  type ImageGroup,
+  type ImageLabel,
+  type ImageLabels,
   type IssueKey,
 } from "./rules";
 
@@ -36,9 +41,10 @@ async function getDb() {
 // Recipe health check
 // ---------------------------------------------------------------------------
 
-export type HealthEntry = { id: string; title: string; status: string; issues: IssueKey[] };
+export type HealthEntry = { id: string; title: string; status: string; issues: IssueKey[]; group: ImageGroup };
+export type HealthReport = { entries: HealthEntry[]; groups: Record<ImageGroup, number>; unscanned: number };
 
-export async function healthCheck(householdId: string): Promise<HealthEntry[]> {
+export async function healthCheck(householdId: string): Promise<HealthReport> {
   const db = await getDb();
   const rows = await db
     .select({
@@ -47,6 +53,8 @@ export async function healthCheck(householdId: string): Promise<HealthEntry[]> {
       status: recipes.status,
       imagePaths: recipes.imagePaths,
       coverImagePath: recipes.coverImagePath,
+      imageLabels: recipes.imageLabels,
+      sourceKind: recipes.sourceKind,
       tags: recipes.tags,
       mealTypes: recipes.mealTypes,
       cuisines: recipes.cuisines,
@@ -58,9 +66,17 @@ export async function healthCheck(householdId: string): Promise<HealthEntry[]> {
     .from(recipes)
     .where(and(eq(recipes.householdId, householdId), isNull(recipes.archivedAt)))
     .orderBy(asc(recipes.title));
-  return rows
-    .map((r) => ({ id: r.id, title: r.title, status: r.status, issues: recipeIssues(r) }))
-    .filter((r) => r.issues.length > 0);
+  const groups: Record<ImageGroup, number> = { complete: 0, photo_only: 0, page_only: 0, neither: 0 };
+  let unscanned = 0;
+  const entries: HealthEntry[] = [];
+  for (const r of rows) {
+    const img = imageStatus(r);
+    groups[img.group]++;
+    if (!img.scanned) unscanned++;
+    const issues = recipeIssues(r);
+    if (issues.length > 0) entries.push({ id: r.id, title: r.title, status: r.status, issues, group: img.group });
+  }
+  return { entries, groups, unscanned };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,21 +339,38 @@ const AI_COVER_PREFIX = "cover-ai";
 /** Long edge the pages are shrunk to before the AI sees them: enough to place a box, cheap to send. */
 const SUGGEST_PAGE_EDGE = 1024;
 
-/** Recipes with no cover photo yet that still have import pages to find one on. */
-export async function listCoverCandidates(householdId: string): Promise<Array<{ id: string; title: string }>> {
+/**
+ * Recipes whose scanned images show no dish photo, but which have pages to
+ * find one on. Recipes not scanned yet are counted, not included: until a scan
+ * says otherwise, a recipe may already have its photo (older imports kept it
+ * where the recipe page goes).
+ */
+export async function listCoverCandidates(
+  householdId: string,
+): Promise<{ todo: Array<{ id: string; title: string }>; unscanned: number }> {
   const db = await getDb();
-  return db
-    .select({ id: recipes.id, title: recipes.title })
+  const rows = await db
+    .select({
+      id: recipes.id,
+      title: recipes.title,
+      imagePaths: recipes.imagePaths,
+      coverImagePath: recipes.coverImagePath,
+      importPagePaths: recipes.importPagePaths,
+      imageLabels: recipes.imageLabels,
+      sourceKind: recipes.sourceKind,
+    })
     .from(recipes)
-    .where(
-      and(
-        eq(recipes.householdId, householdId),
-        isNull(recipes.archivedAt),
-        sql`cardinality(${recipes.imagePaths}) = 0`,
-        sql`(${recipes.coverImagePath} is not null or cardinality(${recipes.importPagePaths}) > 0)`,
-      ),
-    )
+    .where(and(eq(recipes.householdId, householdId), isNull(recipes.archivedAt)))
     .orderBy(asc(recipes.title));
+  const todo: Array<{ id: string; title: string }> = [];
+  let unscanned = 0;
+  for (const r of rows) {
+    if (!r.coverImagePath && r.importPagePaths.length === 0) continue;
+    const img = imageStatus(r);
+    if (!img.scanned) unscanned++;
+    else if (!img.photo) todo.push({ id: r.id, title: r.title });
+  }
+  return { todo, unscanned };
 }
 
 export type CoverOutcome = {
@@ -361,11 +394,13 @@ export async function suggestCoverFor(householdId: string, recipeId: string): Pr
       coverImagePath: recipes.coverImagePath,
       importPagePaths: recipes.importPagePaths,
       imagePaths: recipes.imagePaths,
+      imageLabels: recipes.imageLabels,
+      sourceKind: recipes.sourceKind,
     })
     .from(recipes)
     .where(and(eq(recipes.householdId, householdId), eq(recipes.id, recipeId)));
   if (!r) return { id: recipeId, title: "?", outcome: "failed", reason: "Recipe not found" };
-  if (r.imagePaths.length > 0) return { id: recipeId, title: r.title, outcome: "failed", reason: "Already has a cover" };
+  if (imageStatus(r).photo) return { id: recipeId, title: r.title, outcome: "failed", reason: "Already has a dish photo" };
   try {
     const pages = coverCandidatePages(r.coverImagePath, r.importPagePaths);
     if (pages.length === 0) return { id: recipeId, title: r.title, outcome: "no_photo", reason: "No pages to look at" };
@@ -442,4 +477,123 @@ export async function removeAiCover(householdId: string, recipeId: string): Prom
   if (!r?.cover?.includes(`/${AI_COVER_PREFIX}-`)) return false;
   await recipeService.removeImage({ recipeId, path: r.cover });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Scan images
+// ---------------------------------------------------------------------------
+
+/** Crops made in the app are photos of the dish by definition: label them free. */
+const CROP_FILE = /\/cover-(ai|crop)-\d+\.webp$/;
+const CROP_LABEL: ImageLabel = { photo: true, ingredients: false, method: false, matches: "yes" };
+
+type ScanRow = {
+  id: string;
+  title: string;
+  imagePaths: string[];
+  coverImagePath: string | null;
+  imageLabels: ImageLabels;
+};
+
+const unlabelled = (r: ScanRow) => recipeImages(r).filter((p) => !r.imageLabels[p]);
+
+/** Recipes with an image not yet scanned. */
+export async function listScanCandidates(householdId: string): Promise<Array<{ id: string; title: string; images: number }>> {
+  const db = await getDb();
+  const rows = await db
+    .select({
+      id: recipes.id,
+      title: recipes.title,
+      imagePaths: recipes.imagePaths,
+      coverImagePath: recipes.coverImagePath,
+      imageLabels: recipes.imageLabels,
+    })
+    .from(recipes)
+    .where(and(eq(recipes.householdId, householdId), isNull(recipes.archivedAt)))
+    .orderBy(asc(recipes.title));
+  return rows
+    .map((r) => ({ id: r.id, title: r.title, images: unlabelled(r).length }))
+    .filter((r) => r.images > 0);
+}
+
+/**
+ * Label one recipe's unscanned images and save the labels. Crops made in the
+ * app are labelled without the AI; the rest go to the AI in one call, shrunk
+ * to keep it cheap. Returns how many images were labelled.
+ */
+async function scanRow(r: ScanRow): Promise<number> {
+  const todo = unlabelled(r);
+  if (todo.length === 0) return 0;
+  const patch: ImageLabels = {};
+  const forAi = todo.filter((p) => {
+    if (CROP_FILE.test(p)) patch[p] = CROP_LABEL;
+    return !CROP_FILE.test(p);
+  });
+  if (forAi.length > 0) {
+    const sharp = (await import("sharp")).default;
+    await Promise.all(
+      forAi.map(async (p) => {
+        // The import page lives with the uploads; photos and crops with the images.
+        const bucket = p === r.coverImagePath ? ingestionStorage.uploadsBucket : ingestionStorage.imagesBucket;
+        const buf = await blobStorage.download(bucket, p);
+        const small = await sharp(buf)
+          .rotate()
+          .resize(SUGGEST_PAGE_EDGE, SUGGEST_PAGE_EDGE, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 70 })
+          .toBuffer();
+        const { data } = await scanRecipeImage({
+          title: r.title,
+          imageUrl: `data:image/jpeg;base64,${small.toString("base64")}`,
+        });
+        patch[p] = {
+          photo: data.dish_photo,
+          ingredients: data.ingredients,
+          method: data.method,
+          matches: data.dish_photo ? data.matches_recipe : null,
+        };
+      }),
+    );
+  }
+  if (Object.keys(patch).length === 0) return 0;
+  const db = await getDb();
+  await db
+    .update(recipes)
+    .set({ imageLabels: sql`${recipes.imageLabels} || ${JSON.stringify(patch)}::jsonb` })
+    .where(eq(recipes.id, r.id));
+  return Object.keys(patch).length;
+}
+
+const SCAN_COLUMNS = {
+  id: recipes.id,
+  title: recipes.title,
+  imagePaths: recipes.imagePaths,
+  coverImagePath: recipes.coverImagePath,
+  imageLabels: recipes.imageLabels,
+};
+
+/** Admin → Scan images, one recipe. */
+export async function scanImagesFor(householdId: string, recipeId: string): Promise<{ id: string; labelled: number; error?: string }> {
+  const db = await getDb();
+  const [r] = await db
+    .select(SCAN_COLUMNS)
+    .from(recipes)
+    .where(and(eq(recipes.householdId, householdId), eq(recipes.id, recipeId)));
+  if (!r) return { id: recipeId, labelled: 0, error: "Recipe not found" };
+  try {
+    return { id: recipeId, labelled: await scanRow(r) };
+  } catch (err) {
+    logger.warn({ err, recipeId }, "scan images failed");
+    return { id: recipeId, labelled: 0, error: "Couldn't scan; try again" };
+  }
+}
+
+/** After an import: label the new recipe's images. Best-effort; Admin can rescan. */
+export async function scanImagesAfterImport(recipeId: string): Promise<void> {
+  try {
+    const db = await getDb();
+    const [r] = await db.select(SCAN_COLUMNS).from(recipes).where(eq(recipes.id, recipeId));
+    if (r) await scanRow(r);
+  } catch (err) {
+    logger.warn({ err, recipeId }, "scan images after import failed");
+  }
 }

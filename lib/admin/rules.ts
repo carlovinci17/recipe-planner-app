@@ -36,6 +36,8 @@ export function pickPagesToDelete(
 export const ISSUES = {
   dish_photo: "No dish photo",
   recipe_page: "No recipe page",
+  photo_mismatch: "Photo may be a different dish",
+  not_scanned: "Images not scanned yet",
   ingredients: "No ingredients",
   instructions: "No instructions",
   tags: "No tags",
@@ -46,9 +48,54 @@ export const ISSUES = {
 
 export type IssueKey = keyof typeof ISSUES;
 
+/** What the AI saw in one image (Admin → Scan images). */
+export type ImageLabel = {
+  photo: boolean;
+  ingredients: boolean;
+  method: boolean;
+  matches: "yes" | "no" | "unsure" | null;
+};
+export type ImageLabels = Record<string, ImageLabel>;
+
+/** Sources that come from a scanned document, so should have a recipe page image. */
+const PAGE_SOURCES = new Set(["pdf", "image", "screenshot", "google_drive"]);
+
+/** The images shown on a recipe (not the nearby pages kept only for cropping). */
+export function recipeImages(r: { imagePaths: string[]; coverImagePath: string | null }): string[] {
+  return [...new Set([...r.imagePaths, r.coverImagePath].filter((p): p is string => !!p))];
+}
+
+export type ImageGroup = "complete" | "photo_only" | "page_only" | "neither";
+
+/**
+ * Does the recipe have a photo of the dish, and an image of its recipe
+ * (ingredients or method)? Judged by what the images show once scanned. Until
+ * then it falls back to where they're stored, which is only a guess: older
+ * imports kept the dish photo where the recipe page goes.
+ */
+export function imageStatus(r: {
+  imagePaths: string[];
+  coverImagePath: string | null;
+  imageLabels: ImageLabels;
+  sourceKind: string;
+}): { scanned: boolean; photo: boolean; page: boolean; pageNeeded: boolean; mismatch: boolean; group: ImageGroup } {
+  const images = recipeImages(r);
+  const labels = images.map((p) => r.imageLabels[p]).filter((l): l is ImageLabel => !!l);
+  const scanned = images.length > 0 && labels.length === images.length;
+  const photo = scanned ? labels.some((l) => l.photo) : r.imagePaths.length > 0;
+  const page = scanned ? labels.some((l) => l.ingredients || l.method) : !!r.coverImagePath;
+  const pageNeeded = PAGE_SOURCES.has(r.sourceKind);
+  const mismatch = labels.some((l) => l.photo && l.matches === "no");
+  const pageOk = page || !pageNeeded;
+  const group: ImageGroup = photo && pageOk ? "complete" : photo ? "photo_only" : page ? "page_only" : "neither";
+  return { scanned: images.length === 0 || scanned, photo, page, pageNeeded, mismatch, group };
+}
+
 export type HealthRow = {
   imagePaths: string[];
   coverImagePath: string | null;
+  imageLabels: ImageLabels;
+  sourceKind: string;
   ingredientCount: number;
   instructionCount: number;
   tags: string[];
@@ -58,15 +105,14 @@ export type HealthRow = {
   cookTimeMin: number | null;
 };
 
-/**
- * What a recipe is missing. "Dish photo" is the chosen cover (`image_paths`);
- * "recipe page" is the page it was imported from (`cover_image_path`), the
- * second of the two images every recipe should have.
- */
+/** What a recipe is missing. A recipe typed in or from a website needs no recipe page. */
 export function recipeIssues(r: HealthRow): IssueKey[] {
+  const img = imageStatus(r);
   const out: IssueKey[] = [];
-  if (r.imagePaths.length === 0) out.push("dish_photo");
-  if (!r.coverImagePath) out.push("recipe_page");
+  if (!img.photo) out.push("dish_photo");
+  if (img.pageNeeded && !img.page) out.push("recipe_page");
+  if (img.mismatch) out.push("photo_mismatch");
+  if (!img.scanned) out.push("not_scanned");
   if (r.ingredientCount === 0) out.push("ingredients");
   if (r.instructionCount === 0) out.push("instructions");
   if (r.tags.length === 0) out.push("tags");

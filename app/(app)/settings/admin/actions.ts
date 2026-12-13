@@ -10,11 +10,13 @@ import {
   listAiCovers,
   listCoverCandidates,
   listDuplicates,
+  listScanCandidates,
   listFillCandidates,
   planImageTidy,
   removeAiCover,
   setArchived,
   suggestCoverFor,
+  scanImagesFor,
 } from "@/lib/admin/admin-service";
 import { logger } from "@/lib/logger";
 
@@ -109,4 +111,14 @@ export async function removeAiCoverAction(recipeId: string) {
     revalidatePath("/recipes");
     return removed;
   });
+}
+
+export async function listScanCandidatesAction() {
+  return run("list scan candidates", listScanCandidates);
+}
+
+/** One batch of Scan images (the page sends 3 recipes at a time). */
+export async function scanImagesAction(recipeIds: string[]) {
+  const ids = Ids.max(5).parse(recipeIds);
+  return run("scan images", (h) => Promise.all(ids.map((id) => scanImagesFor(h, id))));
 }

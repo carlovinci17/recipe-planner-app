@@ -40,6 +40,22 @@ named `cover-ai-*` so the review grid can list them. Review: Looks good / Adjust
 (opens the crop tool) / Remove. Pages are left alone until publish, so Adjust can
 still re-crop.
 
+## Phase 1c — Scan images
+
+The health check used to judge images by where they were stored, and older
+imports kept the dish photo where the recipe page goes, so it was wrong both
+ways (122 "no cover", most of which had one). Now each image is labelled by what
+it shows — dish photo, ingredients, method, and whether the photo matches the
+recipe — in `recipes.image_labels` (migration `20261213150000`). Labels come
+from: Admin → Scan images (one AI call per image, ~0.06 cents); free for crops
+made in the app (`cover-crop-*`, `cover-ai-*`); and automatically after import
+(the tag-recipe step, in `after()`). The health check shows four groups
+(photo + page / photo only / page only / neither); a recipe typed in or from a
+website needs no page. Suggest covers only takes scanned recipes with no photo.
+
+Lesson: asking the model for a list covering several images sometimes returned an
+empty list; one image per call with a flat answer is reliable.
+
 ## Phase 2 — next
 
 - **Import clean-up:** "Fix stuck imports now" (the stuck-job sweep in

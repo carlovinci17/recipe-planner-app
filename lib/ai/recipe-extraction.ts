@@ -11,6 +11,8 @@ import {
   type RecipeImprovement,
   CoverSuggestionSchema,
   type CoverSuggestion,
+  ImageScanSchema,
+  type ImageScan,
 } from "./schemas";
 import {
   RECIPE_EXTRACTION_SCHEMA_HINT,
@@ -282,6 +284,42 @@ export async function suggestCover(args: {
     messages: [
       { role: "system", content: COVER_SUGGESTION_SYSTEM },
       { role: "user", content: userParts },
+    ],
+  });
+}
+
+const IMAGE_SCAN_SYSTEM = `You check an image saved with a recipe and say what it shows.
+
+You get the recipe's title and one image. Return:
+- dish_photo: true if it contains a photograph of prepared food (a finished dish, on its own or as part of a page). Not true for photos of people, raw ingredients laid out, logos or icons.
+- ingredients: true if the recipe's ingredient list is readable in it.
+- method: true if the recipe's cooking steps (method / instructions) are readable in it.
+- matches_recipe: for a dish photo, "yes" if the food plausibly is this recipe, "no" if it is clearly a different dish, "unsure" otherwise. "unsure" when there is no dish photo.
+
+One image can be several of these at once (a page with a photo, ingredients and method).`;
+
+/**
+ * Label one of a recipe's images (Settings → Admin → Scan images): does it show
+ * the dish, the ingredients, the method? The caller shrinks it first.
+ */
+export async function scanRecipeImage(args: {
+  title: string;
+  imageUrl: string;
+}): Promise<StructuredCallResult<ImageScan>> {
+  return ai.callStructured({
+    schema: ImageScanSchema,
+    schemaName: "image_scan",
+    model: env.ANTHROPIC_MODEL_FAST,
+    maxOutputTokens: 300,
+    messages: [
+      { role: "system", content: IMAGE_SCAN_SYSTEM },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `Recipe: ${args.title}` },
+          { type: "image_url", image_url: { url: args.imageUrl, detail: "high" } },
+        ],
+      },
     ],
   });
 }

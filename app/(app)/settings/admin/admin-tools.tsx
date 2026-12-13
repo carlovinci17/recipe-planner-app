@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ISSUES, type IssueKey } from "@/lib/admin/rules";
-import type { AiCover, CoverOutcome, DuplicateRecipe, HealthEntry, TidyPlan } from "@/lib/admin/admin-service";
+import type { AiCover, CoverOutcome, DuplicateRecipe, HealthReport, TidyPlan } from "@/lib/admin/admin-service";
 import { signedImageUrl } from "@/components/recipes/use-signed-image";
 import {
   applyImageTidyAction,
@@ -16,9 +16,11 @@ import {
   listAiCoversAction,
   listCoverCandidatesAction,
   listDuplicatesAction,
+  listScanCandidatesAction,
   listFillCandidatesAction,
   planImageTidyAction,
   removeAiCoverAction,
+  scanImagesAction,
   setArchivedAction,
   suggestCoversAction,
 } from "./actions";
@@ -26,6 +28,7 @@ import {
 export function AdminTools() {
   return (
     <div className="space-y-4">
+      <ScanImagesTool />
       <HealthCheckTool />
       <SuggestCoversTool />
       <TidyImagesTool />
@@ -72,7 +75,7 @@ function chunks<T>(list: T[], size: number): T[][] {
 // ---------------------------------------------------------------------------
 
 function HealthCheckTool() {
-  const [rows, setRows] = useState<HealthEntry[] | null>(null);
+  const [report, setReport] = useState<HealthReport | null>(null);
   const [filter, setFilter] = useState<IssueKey | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -81,10 +84,11 @@ function HealthCheckTool() {
     const res = await healthCheckAction();
     setBusy(false);
     if (!res.ok) return toast.error(res.error);
-    setRows(res.data);
+    setReport(res.data);
     setFilter(null);
   }
 
+  const rows = report?.entries ?? null;
   const counts = (Object.keys(ISSUES) as IssueKey[])
     .map((k) => [k, rows?.filter((r) => r.issues.includes(k)).length ?? 0] as const)
     .filter(([, n]) => n > 0);
@@ -93,11 +97,25 @@ function HealthCheckTool() {
   return (
     <Tool
       title="Recipe health check"
-      description="Lists every recipe that's missing something: a dish photo, the recipe page, ingredients, instructions, tags, a meal type, a cuisine or cooking times. Click a recipe to fix it. Changes nothing."
+      description="Lists every recipe that's missing something: a photo of the dish, an image of the recipe (ingredients and method), ingredients, instructions, tags, a meal type, a cuisine or cooking times. Images are judged by what they show, once scanned. Click a recipe to fix it. Changes nothing."
     >
       <Button size="sm" variant="outline" onClick={check} disabled={busy}>
         {busy ? "Checking…" : rows ? "Check again" : "Check recipes"}
       </Button>
+      {report && (
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          <GroupStat label="Photo + recipe page" n={report.groups.complete} />
+          <GroupStat label="Photo only (needs recipe page)" n={report.groups.photo_only} />
+          <GroupStat label="Recipe page only (needs cover)" n={report.groups.page_only} />
+          <GroupStat label="Neither" n={report.groups.neither} />
+        </div>
+      )}
+      {report && report.unscanned > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {report.unscanned} recipes&apos; images aren&apos;t scanned yet, so their photo and page results are a
+          guess. Run Scan images above for exact results.
+        </p>
+      )}
       {rows && rows.length === 0 && <p className="text-sm">Every recipe has everything. 🎉</p>}
       {rows && rows.length > 0 && (
         <>
@@ -133,6 +151,15 @@ function HealthCheckTool() {
         </>
       )}
     </Tool>
+  );
+}
+
+function GroupStat({ label, n }: { label: string; n: number }) {
+  return (
+    <div className="rounded-md border px-2 py-1.5">
+      <div className="text-base font-semibold">{n}</div>
+      <div className="text-muted-foreground">{label}</div>
+    </div>
   );
 }
 
@@ -371,6 +398,7 @@ function SuggestCoversTool() {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [outcomes, setOutcomes] = useState<Map<string, CoverOutcome>>(new Map());
   const [covers, setCovers] = useState<AiCover[] | null>(null);
+  const [unscanned, setUnscanned] = useState(0);
   const [reviewed, setReviewed] = useState<Set<string>>(() => {
     if (typeof window === "undefined") return new Set();
     try {
@@ -385,7 +413,8 @@ function SuggestCoversTool() {
     const res = await listCoverCandidatesAction();
     setBusy(false);
     if (!res.ok) return toast.error(res.error);
-    setTodo(res.data);
+    setTodo(res.data.todo);
+    setUnscanned(res.data.unscanned);
     setProgress(null);
   }
 
@@ -440,7 +469,7 @@ function SuggestCoversTool() {
   return (
     <Tool
       title="Suggest covers"
-      description="For recipes with no cover photo, AI looks through the recipe's pages, finds the photo of that dish and crops it into a cover. Then you check each one here: Looks good, Adjust (opens the crop tool) or Remove. Costs about 0.2 cents per recipe in Azure AI."
+      description="For recipes whose images show no photo of the dish, AI looks through the recipe's pages, finds the photo of that dish and crops it into a cover. Then you check each one here: Looks good, Adjust (opens the crop tool) or Remove. Costs about 0.2 cents per recipe in Azure AI."
     >
       <div className="flex flex-wrap gap-2">
         {!todo && !progress && (
@@ -454,11 +483,19 @@ function SuggestCoversTool() {
           </Button>
         )}
       </div>
-      {todo && !progress && todo.length === 0 && <p className="text-sm">Every recipe with pages already has a cover.</p>}
+      {todo && !progress && unscanned > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {unscanned} recipes aren&apos;t scanned yet and are left out (they may already have a photo). Run Scan
+          images first.
+        </p>
+      )}
+      {todo && !progress && todo.length === 0 && (
+        <p className="text-sm">Every scanned recipe already has a photo of the dish.</p>
+      )}
       {todo && !progress && todo.length > 0 && (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm">
-            {todo.length} recipes have no cover photo (about {Math.max(1, Math.round(todo.length * 0.2))}¢).
+            {todo.length} recipes have no photo of the dish (about {Math.max(1, Math.round(todo.length * 0.2))}¢).
           </p>
           <Button size="sm" onClick={run} disabled={busy}>
             Suggest {todo.length} covers
@@ -531,6 +568,75 @@ function SuggestCoversTool() {
           </div>
         </>
       )}
+    </Tool>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function ScanImagesTool() {
+  const [todo, setTodo] = useState<Array<{ id: string; title: string; images: number }> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  async function check() {
+    setBusy(true);
+    const res = await listScanCandidatesAction();
+    setBusy(false);
+    if (!res.ok) return toast.error(res.error);
+    setTodo(res.data);
+    setProgress(null);
+  }
+
+  async function run() {
+    if (!todo) return;
+    setBusy(true);
+    let done = 0;
+    let failed = 0;
+    setProgress({ done, total: todo.length });
+    for (const batch of chunks(todo.map((r) => r.id), 3)) {
+      const res = await scanImagesAction(batch);
+      if (!res.ok) {
+        toast.error(res.error);
+        break;
+      }
+      failed += res.data.filter((r) => r.error).length;
+      done += batch.length;
+      setProgress({ done, total: todo.length });
+    }
+    setBusy(false);
+    setTodo(null);
+    if (failed > 0) toast.warning(`Scanned ${done - failed} recipes; ${failed} failed. Run it again to retry them.`);
+    else toast.success(`Scanned ${done} recipes. Run the health check to see the results.`);
+  }
+
+  const images = todo?.reduce((n, r) => n + r.images, 0) ?? 0;
+
+  return (
+    <Tool
+      title="Scan images"
+      description="AI looks at each recipe's images once and records what they show: a photo of the dish, the ingredients, the method, and whether the photo matches the recipe. The health check and Suggest covers use this. New imports are scanned automatically. Costs about 0.07 cents per image."
+    >
+      {!todo && !progress && (
+        <Button size="sm" variant="outline" onClick={check} disabled={busy}>
+          {busy ? "Checking…" : "Check"}
+        </Button>
+      )}
+      {todo && !progress && todo.length === 0 && <p className="text-sm">Every recipe&apos;s images are scanned.</p>}
+      {todo && !progress && todo.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm">
+            {todo.length} recipes, {images} images to scan (about {Math.max(1, Math.round(images * 0.07))}¢).
+          </p>
+          <Button size="sm" onClick={run} disabled={busy}>
+            Scan {images} images
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setTodo(null)} disabled={busy}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {progress && busy && <Progress {...progress} />}
     </Tool>
   );
 }
