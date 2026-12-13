@@ -15,13 +15,13 @@ import {
   healthCheckAction,
   listAiCoversAction,
   listCoverCandidatesAction,
+  deleteRecipeAction,
   listDuplicatesAction,
   listScanCandidatesAction,
   listFillCandidatesAction,
   planImageTidyAction,
   removeAiCoverAction,
   scanImagesAction,
-  setArchivedAction,
   suggestCoversAction,
 } from "./actions";
 
@@ -324,7 +324,7 @@ function FillDetailsTool() {
 
 function DuplicatesTool() {
   const [groups, setGroups] = useState<DuplicateRecipe[][] | null>(null);
-  const [archived, setArchivedIds] = useState<Set<string>>(new Set());
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function check() {
@@ -333,24 +333,24 @@ function DuplicatesTool() {
     setBusy(false);
     if (!res.ok) return toast.error(res.error);
     setGroups(res.data);
-    setArchivedIds(new Set());
+    setConfirming(null);
   }
 
-  async function toggle(id: string, archive: boolean) {
-    const res = await setArchivedAction(id, archive);
+  async function remove(id: string, title: string) {
+    setBusy(true);
+    const res = await deleteRecipeAction(id);
+    setBusy(false);
+    setConfirming(null);
     if (!res.ok) return toast.error(res.error);
-    setArchivedIds((prev) => {
-      const next = new Set(prev);
-      if (archive) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+    // Drop it from its group; a group left with one recipe has no duplicates.
+    setGroups((prev) => prev?.map((g) => g.filter((r) => r.id !== id)).filter((g) => g.length > 1) ?? null);
+    toast.success(`Deleted “${title}”.`);
   }
 
   return (
     <Tool
       title="Find duplicates"
-      description="Finds recipes with the same name. The oldest copy is marked “Original”. Archiving hides a copy from your library and planner without deleting it, and Undo brings it back."
+      description="Finds recipes with the same name. The oldest copy is marked “Original”. Delete removes a copy for good, along with its photos and any planner entries for it. It asks you to confirm and can't be undone."
     >
       <Button size="sm" variant="outline" onClick={check} disabled={busy}>
         {busy ? "Checking…" : groups ? "Check again" : "Check"}
@@ -371,13 +371,18 @@ function DuplicatesTool() {
                   {r.status !== "published" ? ` · ${r.status.replace("_", " ")}` : ""}
                 </p>
               </div>
-              {archived.has(r.id) ? (
-                <Button size="sm" variant="ghost" onClick={() => toggle(r.id, false)}>
-                  Archived · Undo
-                </Button>
+              {confirming === r.id ? (
+                <div className="flex shrink-0 gap-1">
+                  <Button size="sm" variant="destructive" onClick={() => remove(r.id, r.title)} disabled={busy}>
+                    Yes, delete
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirming(null)} disabled={busy}>
+                    Keep
+                  </Button>
+                </div>
               ) : (
-                <Button size="sm" variant="outline" onClick={() => toggle(r.id, true)}>
-                  Archive
+                <Button size="sm" variant="outline" onClick={() => setConfirming(r.id)} disabled={busy}>
+                  Delete
                 </Button>
               )}
             </li>

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ingestionJobs, recipes } from "@/lib/db/schema";
 import { ingestionStorage } from "@/lib/ingestion/storage";
 import { blobStorage } from "@/lib/storage/blob";
@@ -313,21 +313,27 @@ export async function listDuplicates(householdId: string): Promise<DuplicateReci
   return findDuplicateGroups(rows);
 }
 
-/** Archive (hide) a recipe, or bring it back. Nothing is deleted either way. */
-export async function setArchived(householdId: string, recipeId: string, archived: boolean): Promise<boolean> {
+/**
+ * Delete a duplicate recipe for good. Its planner entries and ratings go with
+ * it (the database cascades). Its own photos and crops (`recipe-images`,
+ * `<household>/<recipe>/…`) are deleted too, as nothing else uses that folder.
+ * Import pages are left: the other copy often shares them, and the storage
+ * clean-up removes any nobody uses.
+ */
+export async function deleteRecipe(householdId: string, recipeId: string): Promise<boolean> {
   const db = await getDb();
   const rows = await db
-    .update(recipes)
-    .set({ archivedAt: archived ? new Date().toISOString() : null })
-    .where(
-      and(
-        eq(recipes.householdId, householdId),
-        eq(recipes.id, recipeId),
-        archived ? isNull(recipes.archivedAt) : isNotNull(recipes.archivedAt),
-      ),
-    )
+    .delete(recipes)
+    .where(and(eq(recipes.householdId, householdId), eq(recipes.id, recipeId)))
     .returning({ id: recipes.id });
-  return rows.length > 0;
+  if (rows.length === 0) return false;
+  try {
+    const files = await blobStorage.list(ingestionStorage.imagesBucket, `${householdId}/${recipeId}/`);
+    for (const f of files) await blobStorage.remove(ingestionStorage.imagesBucket, f.name);
+  } catch (err) {
+    logger.warn({ err, recipeId }, "deleted recipe but not all its photos");
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
