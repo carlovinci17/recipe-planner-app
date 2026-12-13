@@ -71,6 +71,15 @@ export const blobStorage = {
     return blob(container, path).exists();
   },
 
+  /** Every blob whose name starts with `prefix`, with its size in bytes. */
+  async list(container: string, prefix: string): Promise<Array<{ name: string; size: number }>> {
+    const out: Array<{ name: string; size: number }> = [];
+    for await (const b of serviceClient().getContainerClient(container).listBlobsFlat({ prefix })) {
+      out.push({ name: b.name, size: b.properties.contentLength ?? 0 });
+    }
+    return out;
+  },
+
   async remove(container: string, path: string): Promise<void> {
     await blob(container, path).deleteIfExists();
   },

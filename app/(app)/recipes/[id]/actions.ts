@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { recipeService } from "@/lib/services/recipe-service";
+import { tidyImagesAfterPublish } from "@/lib/admin/admin-service";
 import { ratingService } from "@/lib/services/rating-service";
 import { plannerService } from "@/lib/services/planner-service";
 import { logger } from "@/lib/logger";
@@ -65,6 +67,7 @@ export async function deleteRecipeAction(recipeId: string) {
 
 export async function publishRecipeAction(recipeId: string) {
   await recipeService.publish(recipeId);
+  after(() => tidyImagesAfterPublish([recipeId]));
   revalidatePath(`/recipes/${recipeId}`);
 }
 

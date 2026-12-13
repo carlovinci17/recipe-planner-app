@@ -1,0 +1,81 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { getActiveHousehold } from "@/lib/services/active-household";
+import {
+  applyImageTidy,
+  fillDetails,
+  healthCheck,
+  listDuplicates,
+  listFillCandidates,
+  planImageTidy,
+  setArchived,
+} from "@/lib/admin/admin-service";
+import { logger } from "@/lib/logger";
+
+/**
+ * Settings → Admin. Every action works on the caller's active household and
+ * refuses anyone who isn't its owner. The household comes from the session,
+ * never from the browser, so one household can't reach into another.
+ */
+async function ownerHousehold(): Promise<string> {
+  const household = await getActiveHousehold();
+  if (household.role !== "owner") throw new Error("Only household owners can use admin tools.");
+  return household.id;
+}
+
+type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+
+async function run<T>(name: string, fn: (householdId: string) => Promise<T>): Promise<Result<T>> {
+  try {
+    return { ok: true, data: await fn(await ownerHousehold()) };
+  } catch (err) {
+    logger.error({ err }, `admin ${name} failed`);
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+const Ids = z.array(z.string().uuid()).min(1).max(25);
+
+export async function healthCheckAction() {
+  return run("health check", healthCheck);
+}
+
+export async function planImageTidyAction() {
+  return run("plan image tidy", planImageTidy);
+}
+
+/** One batch of the tidy (the page sends 10 recipes at a time). */
+export async function applyImageTidyAction(recipeIds: string[]) {
+  const ids = Ids.parse(recipeIds);
+  return run("apply image tidy", (h) => applyImageTidy(h, ids));
+}
+
+export async function listFillCandidatesAction() {
+  return run("list fill candidates", listFillCandidates);
+}
+
+/** One batch of the AI fill (the page sends 3 recipes at a time). */
+export async function fillDetailsAction(recipeIds: string[]) {
+  const ids = Ids.max(5).parse(recipeIds);
+  return run("fill details", async (h) => {
+    const filled: Array<{ id: string; fields: string[] }> = [];
+    for (const id of ids) filled.push({ id, fields: await fillDetails(h, id) });
+    revalidatePath("/recipes");
+    return filled;
+  });
+}
+
+export async function listDuplicatesAction() {
+  return run("list duplicates", listDuplicates);
+}
+
+export async function setArchivedAction(recipeId: string, archived: boolean) {
+  const id = z.string().uuid().parse(recipeId);
+  return run("archive", async (h) => {
+    const changed = await setArchived(h, id, archived);
+    revalidatePath("/recipes");
+    return changed;
+  });
+}
