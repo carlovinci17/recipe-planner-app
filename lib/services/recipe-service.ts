@@ -339,7 +339,7 @@ export const recipeService = {
           // A crop is a photo of the dish by definition: label it now, free
           // (Admin → Scan images would otherwise ask the AI).
           imageLabels: dsql`${recipes.imageLabels} || ${JSON.stringify({
-            [path]: { photo: true, ingredients: false, method: false, matches: "yes" },
+            [path]: { photo: true, ingredients: false, method: false, matches: "yes", textMatches: null },
           })}::jsonb`,
         })
         .where(eq(recipes.id, args.recipeId));

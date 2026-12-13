@@ -280,6 +280,7 @@ export const ImageScanSchema = z.object({
   ingredients: z.boolean(),
   method: z.boolean(),
   matches_recipe: z.enum(["yes", "no", "unsure"]),
+  recipe_text_matches: z.enum(["yes", "no", "unsure"]),
 });
 
 export type ImageScan = z.infer<typeof ImageScanSchema>;

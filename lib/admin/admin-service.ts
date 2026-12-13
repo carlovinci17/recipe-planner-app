@@ -12,6 +12,7 @@ import {
   fillEmptyOnly,
   findDuplicateGroups,
   imageStatus,
+  needsScan,
   recipeImages,
   jobFolder,
   normalizeCoverBox,
@@ -485,7 +486,7 @@ export async function removeAiCover(householdId: string, recipeId: string): Prom
 
 /** Crops made in the app are photos of the dish by definition: label them free. */
 const CROP_FILE = /\/cover-(ai|crop)-\d+\.webp$/;
-const CROP_LABEL: ImageLabel = { photo: true, ingredients: false, method: false, matches: "yes" };
+const CROP_LABEL: ImageLabel = { photo: true, ingredients: false, method: false, matches: "yes", textMatches: null };
 
 type ScanRow = {
   id: string;
@@ -495,7 +496,7 @@ type ScanRow = {
   imageLabels: ImageLabels;
 };
 
-const unlabelled = (r: ScanRow) => recipeImages(r).filter((p) => !r.imageLabels[p]);
+const unlabelled = (r: ScanRow) => recipeImages(r).filter((p) => needsScan(r.imageLabels[p]));
 
 /** Recipes with an image not yet scanned. */
 export async function listScanCandidates(householdId: string): Promise<Array<{ id: string; title: string; images: number }>> {
@@ -531,6 +532,7 @@ async function scanRow(r: ScanRow): Promise<number> {
   });
   if (forAi.length > 0) {
     const sharp = (await import("sharp")).default;
+    const ingredients = (await getRecipeForTagging(r.id))?.ingredients ?? [];
     await Promise.all(
       forAi.map(async (p) => {
         // The import page lives with the uploads; photos and crops with the images.
@@ -543,6 +545,7 @@ async function scanRow(r: ScanRow): Promise<number> {
           .toBuffer();
         const { data } = await scanRecipeImage({
           title: r.title,
+          ingredients,
           imageUrl: `data:image/jpeg;base64,${small.toString("base64")}`,
         });
         patch[p] = {
@@ -550,6 +553,7 @@ async function scanRow(r: ScanRow): Promise<number> {
           ingredients: data.ingredients,
           method: data.method,
           matches: data.dish_photo ? data.matches_recipe : null,
+          textMatches: data.ingredients || data.method ? data.recipe_text_matches : null,
         };
       }),
     );

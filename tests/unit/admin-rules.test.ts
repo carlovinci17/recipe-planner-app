@@ -6,6 +6,7 @@ import {
   imageStatus,
   findDuplicateGroups,
   jobFolder,
+  needsScan,
   normalizeCoverBox,
   pickPagesToDelete,
   recipeIssues,
@@ -44,7 +45,7 @@ describe("health check", () => {
     coverImagePath: "h/j/page-001.jpg",
     imageLabels: {
       "cover.jpg": { photo: true, ingredients: false, method: false, matches: "yes" },
-      "h/j/page-001.jpg": { photo: false, ingredients: true, method: true, matches: null },
+      "h/j/page-001.jpg": { photo: false, ingredients: true, method: true, matches: null, textMatches: "yes" },
     },
     sourceKind: "pdf",
     ingredientCount: 5,
@@ -99,9 +100,29 @@ describe("health check", () => {
     expect(recipeIssues(manual)).toEqual([]);
   });
 
-  it("flags a photo of a different dish", () => {
+  it("counts a photo of a different dish as no photo", () => {
     const wrong = { ...healthy, imageLabels: { ...healthy.imageLabels, "cover.jpg": { photo: true, ingredients: false, method: false, matches: "no" as const } } };
-    expect(recipeIssues(wrong)).toEqual(["photo_mismatch"]);
+    expect(recipeIssues(wrong)).toEqual(["dish_photo", "photo_mismatch"]);
+  });
+
+  it("counts another recipe's page as no recipe page", () => {
+    // An import that saved the wrong page: its photo and text are another recipe's.
+    const wrongPage = {
+      ...healthy,
+      imagePaths: [],
+      imageLabels: {
+        "h/j/page-001.jpg": { photo: true, ingredients: true, method: true, matches: "no" as const, textMatches: "no" as const },
+      },
+    };
+    expect(recipeIssues(wrongPage)).toEqual(["dish_photo", "recipe_page", "photo_mismatch", "page_mismatch"]);
+    expect(imageStatus(wrongPage).group).toBe("neither");
+  });
+
+  it("rescans pages scanned before text matching, but not photos", () => {
+    expect(needsScan(undefined)).toBe(true);
+    expect(needsScan({ photo: false, ingredients: true, method: true, matches: null })).toBe(true);
+    expect(needsScan({ photo: true, ingredients: false, method: false, matches: "yes" })).toBe(false);
+    expect(needsScan({ photo: false, ingredients: true, method: false, matches: null, textMatches: "unsure" })).toBe(false);
   });
 });
 

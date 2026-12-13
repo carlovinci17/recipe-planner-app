@@ -615,7 +615,7 @@ function ScanImagesTool() {
   return (
     <Tool
       title="Scan images"
-      description="AI looks at each recipe's images once and records what they show: a photo of the dish, the ingredients, the method, and whether the photo matches the recipe. The health check and Suggest covers use this. New imports are scanned automatically. Costs about 0.07 cents per image."
+      description="AI looks at each recipe's images once and records what they show: a photo of the dish, the ingredients, the method, and whether the photo and the recipe text belong to this recipe (an import can save the wrong page). The health check and Suggest covers use this. New imports are scanned automatically. Costs about 0.07 cents per image."
     >
       {!todo && !progress && (
         <Button size="sm" variant="outline" onClick={check} disabled={busy}>

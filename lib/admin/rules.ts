@@ -37,6 +37,7 @@ export const ISSUES = {
   dish_photo: "No dish photo",
   recipe_page: "No recipe page",
   photo_mismatch: "Photo may be a different dish",
+  page_mismatch: "Page may be a different recipe",
   not_scanned: "Images not scanned yet",
   ingredients: "No ingredients",
   instructions: "No instructions",
@@ -54,6 +55,11 @@ export type ImageLabel = {
   ingredients: boolean;
   method: boolean;
   matches: "yes" | "no" | "unsure" | null;
+  /**
+   * For an image showing ingredients or a method: is that text this recipe's?
+   * Missing on labels made before this was checked; those images get rescanned.
+   */
+  textMatches?: "yes" | "no" | "unsure" | null;
 };
 export type ImageLabels = Record<string, ImageLabel>;
 
@@ -67,28 +73,46 @@ export function recipeImages(r: { imagePaths: string[]; coverImagePath: string |
 
 export type ImageGroup = "complete" | "photo_only" | "page_only" | "neither";
 
+/** Does this label still need the AI? (never scanned, or scanned before text matching) */
+export function needsScan(label: ImageLabel | undefined): boolean {
+  if (!label) return true;
+  return (label.ingredients || label.method) && label.textMatches === undefined;
+}
+
 /**
- * Does the recipe have a photo of the dish, and an image of its recipe
- * (ingredients or method)? Judged by what the images show once scanned. Until
- * then it falls back to where they're stored, which is only a guess: older
- * imports kept the dish photo where the recipe page goes.
+ * Does the recipe have a photo of THIS dish, and an image of ITS recipe
+ * (ingredients or method)? Judged by what the images show once scanned; a
+ * photo or page the scan says belongs to a different recipe doesn't count (an
+ * import can save the wrong page). Until scanned it falls back to where the
+ * images are stored, which is only a guess: older imports kept the dish photo
+ * where the recipe page goes.
  */
 export function imageStatus(r: {
   imagePaths: string[];
   coverImagePath: string | null;
   imageLabels: ImageLabels;
   sourceKind: string;
-}): { scanned: boolean; photo: boolean; page: boolean; pageNeeded: boolean; mismatch: boolean; group: ImageGroup } {
+}): {
+  scanned: boolean;
+  photo: boolean;
+  page: boolean;
+  pageNeeded: boolean;
+  mismatch: boolean;
+  pageMismatch: boolean;
+  group: ImageGroup;
+} {
   const images = recipeImages(r);
   const labels = images.map((p) => r.imageLabels[p]).filter((l): l is ImageLabel => !!l);
   const scanned = images.length > 0 && labels.length === images.length;
-  const photo = scanned ? labels.some((l) => l.photo) : r.imagePaths.length > 0;
-  const page = scanned ? labels.some((l) => l.ingredients || l.method) : !!r.coverImagePath;
+  const isPage = (l: ImageLabel) => l.ingredients || l.method;
+  const photo = scanned ? labels.some((l) => l.photo && l.matches !== "no") : r.imagePaths.length > 0;
+  const page = scanned ? labels.some((l) => isPage(l) && l.textMatches !== "no") : !!r.coverImagePath;
   const pageNeeded = PAGE_SOURCES.has(r.sourceKind);
   const mismatch = labels.some((l) => l.photo && l.matches === "no");
+  const pageMismatch = labels.some((l) => isPage(l) && l.textMatches === "no");
   const pageOk = page || !pageNeeded;
   const group: ImageGroup = photo && pageOk ? "complete" : photo ? "photo_only" : page ? "page_only" : "neither";
-  return { scanned: images.length === 0 || scanned, photo, page, pageNeeded, mismatch, group };
+  return { scanned: images.length === 0 || scanned, photo, page, pageNeeded, mismatch, pageMismatch, group };
 }
 
 export type HealthRow = {
@@ -112,6 +136,7 @@ export function recipeIssues(r: HealthRow): IssueKey[] {
   if (!img.photo) out.push("dish_photo");
   if (img.pageNeeded && !img.page) out.push("recipe_page");
   if (img.mismatch) out.push("photo_mismatch");
+  if (img.pageMismatch) out.push("page_mismatch");
   if (!img.scanned) out.push("not_scanned");
   if (r.ingredientCount === 0) out.push("ingredients");
   if (r.instructionCount === 0) out.push("instructions");
