@@ -40,6 +40,7 @@ export type RecipeListItem = Pick<
   | "servings"
   | "rating"
   | "is_favorite"
+  | "want_to_try"
   | "tags"
   | "meal_types"
   | "diet_types"
@@ -61,6 +62,7 @@ export type RecipeFilters = {
   dietTypes?: string[];
   cuisines?: string[];
   favoriteOnly?: boolean;
+  wantToTryOnly?: boolean;
   minRating?: number;
   status?: Tables<"recipes">["status"];
 };
@@ -115,6 +117,12 @@ export const recipeService = {
   async setFavorite(recipeId: string, isFavorite: boolean) {
     await runInUserTx((tx) =>
       tx.update(recipes).set({ isFavorite }).where(eq(recipes.id, recipeId)),
+    );
+  },
+
+  async setWantToTry(recipeId: string, wantToTry: boolean) {
+    await runInUserTx((tx) =>
+      tx.update(recipes).set({ wantToTry }).where(eq(recipes.id, recipeId)),
     );
   },
 
@@ -440,6 +448,7 @@ async function listRecipes(args: {
     if (f.status) conds.push(eq(recipes.status, f.status));
     else conds.push(inArray(recipes.status, ["published", "needs_review"]));
     if (f.favoriteOnly) conds.push(eq(recipes.isFavorite, true));
+    if (f.wantToTryOnly) conds.push(eq(recipes.wantToTry, true));
     if (f.minRating) conds.push(gte(recipes.rating, f.minRating));
     // `arrayContains`, not a hand-written `@> ${array}::text[]`. The template
     // form bound the JS array as ONE scalar parameter, so Postgres saw
@@ -466,6 +475,7 @@ async function listRecipes(args: {
         servings: recipes.servings,
         rating: recipes.rating,
         is_favorite: recipes.isFavorite,
+        want_to_try: recipes.wantToTry,
         tags: recipes.tags,
         meal_types: recipes.mealTypes,
         diet_types: recipes.dietTypes,
@@ -524,6 +534,7 @@ async function getRecipeById(recipeId: string): Promise<RecipeDetail> {
         tags: recipes.tags,
         rating: recipes.rating,
         is_favorite: recipes.isFavorite,
+        want_to_try: recipes.wantToTry,
         status: recipes.status,
         archived_at: recipes.archivedAt,
         embedding: recipes.embedding,

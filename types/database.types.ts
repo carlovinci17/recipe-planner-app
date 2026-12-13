@@ -189,6 +189,7 @@ export type Database = {
           tags: string[];
           rating: number | null;
           is_favorite: boolean;
+          want_to_try: boolean;
           status: RecipeStatus;
           archived_at: Timestamp | null;
           embedding: number[] | null;
@@ -231,6 +232,7 @@ export type Database = {
           tags?: string[];
           rating?: number | null;
           is_favorite?: boolean;
+          want_to_try?: boolean;
           status?: RecipeStatus;
           archived_at?: Timestamp | null;
           embedding?: number[] | null;
@@ -272,6 +274,7 @@ export type Database = {
           tags?: string[];
           rating?: number | null;
           is_favorite?: boolean;
+          want_to_try?: boolean;
           status?: RecipeStatus;
           archived_at?: Timestamp | null;
           embedding?: number[] | null;
