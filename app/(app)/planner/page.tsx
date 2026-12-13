@@ -21,9 +21,11 @@ export default async function PlannerPage({
   const household = await getActiveHousehold();
   const weekStart = startOfWeek(parseWeek(week), { weekStartsOn: 1 });
 
-  const [planner, recipes] = await Promise.all([
+  const [planner, recipes, tryList] = await Promise.all([
     plannerService.getWeek({ householdId: household.id, weekStart }),
     recipeService.list({ householdId: household.id, limit: 200 }),
+    // Fetched on its own so a try-list recipe older than the newest 200 still shows.
+    recipeService.list({ householdId: household.id, filters: { wantToTryOnly: true }, limit: 100 }),
   ]);
 
   return (
@@ -36,6 +38,7 @@ export default async function PlannerPage({
       dates={planner.dates}
       initialEntries={planner.entries}
       recipes={recipes}
+      tryList={tryList}
     />
   );
 }

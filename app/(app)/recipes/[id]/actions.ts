@@ -15,6 +15,23 @@ export async function setRecipeFavoriteAction(recipeId: string, value: boolean) 
   revalidatePath(`/recipes/${recipeId}`);
 }
 
+const WantToTrySchema = z.object({ recipeId: z.string().uuid(), value: z.boolean() });
+
+/** Add a recipe to (or take it off) the planner's "Want to try" list. */
+export async function setRecipeWantToTryAction(recipeId: string, value: boolean) {
+  const parsed = WantToTrySchema.safeParse({ recipeId, value });
+  if (!parsed.success) return { ok: false as const, error: "Invalid recipe" };
+  try {
+    await recipeService.setWantToTry(parsed.data.recipeId, parsed.data.value);
+    revalidatePath(`/recipes/${parsed.data.recipeId}`);
+    revalidatePath("/planner");
+    return { ok: true as const };
+  } catch (err) {
+    logger.error({ err }, "setRecipeWantToTryAction failed");
+    return { ok: false as const, error: "Couldn't update Want to try" };
+  }
+}
+
 export async function setRecipeRatingAction(recipeId: string, value: number | null) {
   await recipeService.setRating(recipeId, value);
   revalidatePath(`/recipes/${recipeId}`);

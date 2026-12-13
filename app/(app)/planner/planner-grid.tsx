@@ -7,6 +7,7 @@ import { useHouseholdRealtime } from "@/lib/realtime/use-household-realtime";
 import { useDebouncedRouterRefresh } from "@/lib/realtime/use-debounced-refresh";
 import {
   ArrowRight,
+  Bookmark,
   ChefHat,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +16,7 @@ import {
   Plus,
   ShoppingBasket,
   Trash2,
+  X,
 } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { toast } from "sonner";
@@ -55,6 +57,10 @@ import {
   removeEntryAction,
 } from "./actions";
 import { AIChefDialog } from "./ai-chef-dialog";
+import { setRecipeWantToTryAction } from "../recipes/[id]/actions";
+
+/** Drag ids for "Want to try" cards, kept apart from planner entry ids. */
+const TRY_PREFIX = "try:";
 
 const SLOTS: { id: MealSlot; label: string }[] = [
   { id: "breakfast", label: "Breakfast" },
@@ -147,7 +153,8 @@ export function PlannerGrid({
   nextWeekIso,
   dates,
   initialEntries,
-  recipes,
+  recipes: recentRecipes,
+  tryList,
 }: {
   householdId: string;
   weekStartIso: string;
@@ -156,8 +163,20 @@ export function PlannerGrid({
   dates: string[];
   initialEntries: unknown[];
   recipes: RecipeListItem[];
+  /** Recipes on the household's "Want to try" list. */
+  tryList: RecipeListItem[];
 }) {
   const router = useRouter();
+  // The picker loads the newest 200 recipes; fold in try-list recipes so an
+  // older one can still be found and its nutrition counted.
+  const recipes = useMemo(() => {
+    const seen = new Set(recentRecipes.map((r) => r.id));
+    return [...recentRecipes, ...tryList.filter((r) => !seen.has(r.id))];
+  }, [recentRecipes, tryList]);
+  const [tryItems, setTryItems] = useState(tryList);
+  useEffect(() => setTryItems(tryList), [tryList]);
+  const [activeTry, setActiveTry] = useState<RecipeListItem | null>(null);
+  const [tryPickerOpen, setTryPickerOpen] = useState(false);
   const [entries, setEntries] = useState(initialEntries as EntryWithRecipe[]);
   const [pickerCell, setPickerCell] = useState<{ date: string; slot: MealSlot } | null>(null);
   const [pending, start] = useTransition();
@@ -175,12 +194,18 @@ export function PlannerGrid({
   );
 
   function handleDragStart(event: DragStartEvent) {
+    const id = String(event.active.id);
+    if (id.startsWith(TRY_PREFIX)) {
+      setActiveTry(tryItems.find((r) => r.id === id.slice(TRY_PREFIX.length)) ?? null);
+      return;
+    }
     const entry = entries.find((e) => e.id === event.active.id);
     setActiveEntry(entry ?? null);
   }
 
   function handleDragEnd(event: DragEndEvent) {
     setActiveEntry(null);
+    setActiveTry(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
 
@@ -189,6 +214,14 @@ export function PlannerGrid({
     const parts = cellId.split("|");
     if (parts.length !== 2) return;
     const [newDate, newSlot] = parts as [string, MealSlot];
+
+    // A "Want to try" card dropped on a day: plan it there. It stays on the
+    // try list until removed, so it can be planned again or kept as a reminder.
+    const activeId = String(active.id);
+    if (activeId.startsWith(TRY_PREFIX)) {
+      addToCell({ date: newDate, slot: newSlot }, activeId.slice(TRY_PREFIX.length), null);
+      return;
+    }
 
     const entry = entries.find((e) => e.id === active.id);
     if (!entry) return;
@@ -296,7 +329,14 @@ export function PlannerGrid({
     if (!pickerCell) return;
     const cell = pickerCell;
     setPickerCell(null);
+    addToCell(cell, recipeId, customTitle);
+  }
 
+  function addToCell(
+    cell: { date: string; slot: MealSlot },
+    recipeId: string | null,
+    customTitle: string | null,
+  ) {
     start(async () => {
       const result = await addEntryAction({
         householdId,
@@ -319,6 +359,22 @@ export function PlannerGrid({
         if (prev.some((e) => e.id === entry.id)) return prev;
         return [...prev, entry];
       });
+    });
+  }
+
+  function setOnTryList(recipe: RecipeListItem, on: boolean) {
+    const before = tryItems;
+    setTryItems((prev) =>
+      on
+        ? [{ ...recipe, want_to_try: true }, ...prev.filter((r) => r.id !== recipe.id)]
+        : prev.filter((r) => r.id !== recipe.id),
+    );
+    start(async () => {
+      const result = await setRecipeWantToTryAction(recipe.id, on);
+      if (!result.ok) {
+        setTryItems(before);
+        toast.error(result.error);
+      }
     });
   }
 
@@ -429,6 +485,13 @@ export function PlannerGrid({
       </div>
 
       <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+        <WantToTryRow
+          items={tryItems}
+          activeId={activeTry?.id ?? null}
+          onAdd={() => setTryPickerOpen(true)}
+          onRemove={(r) => setOnTryList(r, false)}
+        />
+
         {/* Mobile: days as rows, slots as columns */}
         <div className="md:hidden" data-testid="planner-grid-mobile">
           {/* Slot column headers */}
@@ -587,6 +650,7 @@ export function PlannerGrid({
 
         <DragOverlay dropAnimation={null}>
           {activeEntry ? <PlannerEntryTile entry={activeEntry} isDragOverlay /> : null}
+          {activeTry ? <TryCard recipe={activeTry} isDragOverlay /> : null}
         </DragOverlay>
       </DndContext>
 
@@ -651,6 +715,29 @@ export function PlannerGrid({
             onPick={handleAdd}
             pending={pending}
             slot={pickerCell?.slot}
+          />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={tryPickerOpen} onOpenChange={setTryPickerOpen}>
+        <DialogContent className="flex max-h-[85vh] flex-col">
+          <DialogHeader className="shrink-0">
+            <DialogTitle>Add to Want to try</DialogTitle>
+            <DialogDescription>
+              Recipes you&apos;d like to cook soon. They wait here until you drag them onto a day.
+            </DialogDescription>
+          </DialogHeader>
+          <RecipePicker
+            recipes={recipes.filter((r) => !tryItems.some((t) => t.id === r.id))}
+            onPick={(recipeId) => {
+              const recipe = recipes.find((r) => r.id === recipeId);
+              if (!recipe) return;
+              setTryPickerOpen(false);
+              setOnTryList(recipe, true);
+              toast.success(`Added ${recipe.title} to Want to try`);
+            }}
+            pending={pending}
+            noQuickAdd
           />
         </DialogContent>
       </Dialog>
@@ -735,6 +822,148 @@ export function PlannerGrid({
 
 // Today's slots carry a primary-coloured border so the current day reads at a
 // glance in every meal row, not just in its column header.
+/**
+ * The household's "Want to try" list: recipes to cook soon that aren't on a
+ * day yet. Drag a card onto a day to plan it; the x takes it off the list.
+ */
+function WantToTryRow({
+  items,
+  activeId,
+  onAdd,
+  onRemove,
+}: {
+  items: RecipeListItem[];
+  activeId: string | null;
+  onAdd: () => void;
+  onRemove: (recipe: RecipeListItem) => void;
+}) {
+  return (
+    <section
+      aria-labelledby="want-to-try-heading"
+      className="mb-4 rounded-lg border bg-muted/20 p-2"
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+        <h2 id="want-to-try-heading" className="flex items-center gap-1.5 text-sm font-semibold">
+          <Bookmark className="h-4 w-4" aria-hidden />
+          Want to try
+          {items.length > 0 ? (
+            <span className="font-normal text-muted-foreground">· {items.length}</span>
+          ) : null}
+        </h2>
+        <Button type="button" variant="ghost" size="sm" className="h-7" onClick={onAdd}>
+          <Plus className="mr-1 h-3.5 w-3.5" /> Add
+        </Button>
+      </div>
+      {items.length === 0 ? (
+        <p className="px-1 pb-1 text-xs text-muted-foreground">
+          Save recipes you&apos;d like to cook here, then drag one onto a day when you&apos;re
+          ready.
+        </p>
+      ) : (
+        <>
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {items.map((r) => (
+              <DraggableTryCard
+                key={r.id}
+                recipe={r}
+                isDragging={activeId === r.id}
+                onRemove={() => onRemove(r)}
+              />
+            ))}
+          </div>
+          <p className="px-1 pt-0.5 text-[11px] text-muted-foreground">
+            Drag a recipe onto a day to plan it.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function DraggableTryCard({
+  recipe,
+  isDragging,
+  onRemove,
+}: {
+  recipe: RecipeListItem;
+  isDragging: boolean;
+  onRemove: () => void;
+}) {
+  // No transform: the DragOverlay shows the moving copy, so the card stays put
+  // (and the scrolling row doesn't clip it).
+  const { attributes, listeners, setNodeRef } = useDraggable({ id: `${TRY_PREFIX}${recipe.id}` });
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      className={cn("w-28 shrink-0 touch-none", isDragging && "opacity-30")}
+    >
+      <TryCard recipe={recipe} onRemove={onRemove} />
+    </div>
+  );
+}
+
+function TryCard({
+  recipe,
+  onRemove,
+  isDragOverlay,
+}: {
+  recipe: RecipeListItem;
+  onRemove?: () => void;
+  isDragOverlay?: boolean;
+}) {
+  const coverRef = resolveCoverImage(recipe);
+  const cover = useSignedImage(coverRef?.path ?? null, coverRef?.bucket ?? "recipe-uploads", {
+    width: 320,
+    quality: 75,
+  });
+  return (
+    <div
+      title={recipe.title}
+      className={cn(
+        "group relative h-20 w-28 overflow-hidden rounded-md border bg-muted",
+        isDragOverlay && "rotate-1 opacity-90 shadow-lg",
+      )}
+    >
+      {!isDragOverlay ? (
+        <Link
+          href={`/recipes/${recipe.id}`}
+          className="absolute inset-0 z-0"
+          aria-label={recipe.title}
+        />
+      ) : null}
+      {cover ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={cover}
+          alt=""
+          loading="lazy"
+          style={coverObjectPositionStyle(recipe)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center text-xl">🍽️</div>
+      )}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-1.5 pb-1 pt-4">
+        <p className="line-clamp-2 text-[10px] font-medium leading-tight text-white">
+          {recipe.title}
+        </p>
+      </div>
+      {!isDragOverlay && onRemove ? (
+        <button
+          type="button"
+          className="absolute right-0.5 top-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white"
+          onClick={onRemove}
+          aria-label={`Remove ${recipe.title} from Want to try`}
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function DroppableCell({
   id,
   isToday,
@@ -1018,12 +1247,15 @@ function RecipePicker({
   onPick,
   pending,
   slot,
+  noQuickAdd,
 }: {
   recipes: RecipeListItem[];
   onPick: (recipeId: string | null, customTitle: string | null) => void;
   pending: boolean;
   /** The slot being filled — seeds the meal-type filter. */
   slot?: MealSlot;
+  /** Hide the one-off "Leftovers" box (adding to Want to try needs a recipe). */
+  noQuickAdd?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [custom, setCustom] = useState("");
@@ -1031,10 +1263,13 @@ function RecipePicker({
   // show dinners first, not all 180 recipes. "all" is one click away.
   const [mealFilter, setMealFilter] = useState<string>(slot ?? "all");
   const [favOnly, setFavOnly] = useState(false);
+  const [tryOnly, setTryOnly] = useState(false);
+  const hasTry = recipes.some((r) => r.want_to_try);
 
   const filtered = recipes.filter((r) => {
     if (query && !r.title.toLowerCase().includes(query.toLowerCase())) return false;
     if (favOnly && !r.is_favorite) return false;
+    if (tryOnly && !r.want_to_try) return false;
     if (mealFilter !== "all" && !r.meal_types.includes(mealFilter)) return false;
     return true;
   });
@@ -1051,7 +1286,7 @@ function RecipePicker({
       {/* Quick-add sits directly under the search: typing a one-off like
           "Leftovers" is a common reason for opening this dialog, and it used
           to be buried below a long scrolling list. */}
-      <div className="flex shrink-0 gap-2">
+      <div className={cn("flex shrink-0 gap-2", noQuickAdd && "hidden")}>
         <Input
           placeholder="Or quick-add, e.g. Leftovers"
           value={custom}
@@ -1103,19 +1338,35 @@ function RecipePicker({
           <Heart className={`h-3 w-3 ${favOnly ? "fill-current" : ""}`} />
           Favourites
         </button>
+        {hasTry ? (
+          <button
+            type="button"
+            onClick={() => setTryOnly((v) => !v)}
+            aria-pressed={tryOnly}
+            className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+              tryOnly
+                ? "border-primary bg-primary text-primary-foreground"
+                : "bg-background hover:bg-accent"
+            }`}
+          >
+            <Bookmark className={`h-3 w-3 ${tryOnly ? "fill-current" : ""}`} />
+            Want to try
+          </button>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto rounded-md border p-1">
         {filtered.length === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">
             No recipes match.{" "}
-            {mealFilter !== "all" || favOnly ? (
+            {mealFilter !== "all" || favOnly || tryOnly ? (
               <button
                 type="button"
                 className="font-medium text-primary underline"
                 onClick={() => {
                   setMealFilter("all");
                   setFavOnly(false);
+                  setTryOnly(false);
                 }}
               >
                 Clear filters
