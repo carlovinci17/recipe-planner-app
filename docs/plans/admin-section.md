@@ -18,7 +18,7 @@ session, never from the browser.
 | **Recipe health check** | Lists every recipe missing a dish photo, recipe page, ingredients, instructions, tags, meal type, cuisine or times, with filters and links to fix each. Changes nothing. |
 | **Tidy images** | Keeps the chosen cover and the recipe page; deletes the other pages saved during import. Only published recipes with a cover. A file still used by any recipe, or by a running import, is never deleted. |
 | **Fill missing details** | AI adds tags, meal types, cuisines and diet types — only where empty, never replacing what's there. |
-| **Find duplicates** | Recipes with the same name, oldest marked "Original". Archive hides a copy (nothing deleted); Undo brings it back. |
+| **Find duplicates** | Recipes with the same name, oldest marked "Original". Delete (confirmed) removes a copy for good, with its own photos and planner entries. |
 
 **Auto-tidy on publish:** saving a review, publishing, or bulk-publishing a recipe
 that has a cover runs the image tidy in the background (`after()`). Failure is

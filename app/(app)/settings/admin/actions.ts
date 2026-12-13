@@ -14,7 +14,7 @@ import {
   listFillCandidates,
   planImageTidy,
   removeAiCover,
-  setArchived,
+  deleteRecipe,
   suggestCoverFor,
   scanImagesFor,
 } from "@/lib/admin/admin-service";
@@ -77,12 +77,13 @@ export async function listDuplicatesAction() {
   return run("list duplicates", listDuplicates);
 }
 
-export async function setArchivedAction(recipeId: string, archived: boolean) {
+export async function deleteRecipeAction(recipeId: string) {
   const id = z.string().uuid().parse(recipeId);
-  return run("archive", async (h) => {
-    const changed = await setArchived(h, id, archived);
+  return run("delete recipe", async (h) => {
+    const deleted = await deleteRecipe(h, id);
     revalidatePath("/recipes");
-    return changed;
+    revalidatePath("/planner");
+    return deleted;
   });
 }
 
