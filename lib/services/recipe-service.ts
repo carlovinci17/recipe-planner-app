@@ -332,7 +332,16 @@ export const recipeService = {
       await tx
         .update(recipes)
         // The crop is already framed, so the focal point goes back to centre.
-        .set({ imagePaths: [path, ...existing], coverFocalX: 50, coverFocalY: 50 })
+        .set({
+          imagePaths: [path, ...existing],
+          coverFocalX: 50,
+          coverFocalY: 50,
+          // A crop is a photo of the dish by definition: label it now, free
+          // (Admin → Scan images would otherwise ask the AI).
+          imageLabels: dsql`${recipes.imageLabels} || ${JSON.stringify({
+            [path]: { photo: true, ingredients: false, method: false, matches: "yes" },
+          })}::jsonb`,
+        })
         .where(eq(recipes.id, args.recipeId));
     });
     return path;
@@ -501,6 +510,7 @@ async function getRecipeById(recipeId: string): Promise<RecipeDetail> {
         cover_image_path: recipes.coverImagePath,
         image_paths: recipes.imagePaths,
         import_page_paths: recipes.importPagePaths,
+        image_labels: recipes.imageLabels,
         nutrition: recipes.nutrition,
         ai_metadata: recipes.aiMetadata,
         ai_confidence: recipes.aiConfidence,

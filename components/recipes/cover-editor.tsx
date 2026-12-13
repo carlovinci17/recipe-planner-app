@@ -32,6 +32,8 @@ export function CoverEditor({
     image_paths: string[] | null;
     cover_image_path: string | null;
     import_page_paths?: string[] | null;
+    /** What each image shows, from Admin → Scan images (may be missing). */
+    image_labels?: unknown;
   };
   /** See CoverCropTool: lets the form's Save also save an open crop. */
   registerPendingSave?: (save: PendingCropSave | null) => void;
@@ -45,6 +47,20 @@ export function CoverEditor({
   // Default to the cover; fall back to it if the selected image went away.
   const selected = images.find((i) => i.path === selectedPath) ?? images[0] ?? null;
   const selectedIsCover = selected !== null && selected.path === images[0]?.path;
+  // Name an imported image by what it shows, once scanned: older imports kept
+  // the dish photo where the recipe page goes.
+  const label = selected
+    ? (recipe.image_labels as Record<string, { photo?: boolean; ingredients?: boolean; method?: boolean }> | undefined)?.[
+        selected.path
+      ]
+    : undefined;
+  const removeLabel = !label
+    ? "Remove imported page"
+    : label.ingredients || label.method
+      ? "Remove recipe page"
+      : label.photo
+        ? "Remove photo"
+        : "Remove image";
 
   function changed() {
     setSelectedPath(null);
@@ -138,7 +154,7 @@ export function CoverEditor({
               className="text-muted-foreground hover:text-destructive"
             >
               <X className="mr-1 h-3.5 w-3.5" />
-              Remove imported page
+              {removeLabel}
             </Button>
           ) : null}
         </div>

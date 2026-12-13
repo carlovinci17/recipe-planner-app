@@ -3,6 +3,7 @@ import {
   coverCandidatePages,
   duplicateKey,
   fillEmptyOnly,
+  imageStatus,
   findDuplicateGroups,
   jobFolder,
   normalizeCoverBox,
@@ -41,6 +42,11 @@ describe("health check", () => {
   const healthy: HealthRow = {
     imagePaths: ["cover.jpg"],
     coverImagePath: "h/j/page-001.jpg",
+    imageLabels: {
+      "cover.jpg": { photo: true, ingredients: false, method: false, matches: "yes" },
+      "h/j/page-001.jpg": { photo: false, ingredients: true, method: true, matches: null },
+    },
+    sourceKind: "pdf",
     ingredientCount: 5,
     instructionCount: 3,
     tags: ["quick"],
@@ -60,6 +66,7 @@ describe("health check", () => {
         ...healthy,
         imagePaths: [],
         coverImagePath: null,
+        imageLabels: {},
         ingredientCount: 0,
         instructionCount: 0,
         tags: [],
@@ -68,6 +75,33 @@ describe("health check", () => {
         prepTimeMin: null,
       }),
     ).toEqual(["dish_photo", "recipe_page", "ingredients", "instructions", "tags", "meal_type", "cuisine", "times"]);
+  });
+
+  it("judges images by what they show once scanned", () => {
+    // An older import: the dish photo sits where the recipe page goes.
+    const may = {
+      ...healthy,
+      imagePaths: [],
+      coverImagePath: "h/j/photo.jpg",
+      imageLabels: { "h/j/photo.jpg": { photo: true, ingredients: false, method: false, matches: "yes" as const } },
+    };
+    expect(recipeIssues(may)).toEqual(["recipe_page"]);
+    expect(imageStatus(may).group).toBe("photo_only");
+  });
+
+  it("guesses from storage until scanned, and says so", () => {
+    const issues = recipeIssues({ ...healthy, imageLabels: {} });
+    expect(issues).toEqual(["not_scanned"]);
+  });
+
+  it("needs no recipe page for a recipe typed in", () => {
+    const manual = { ...healthy, sourceKind: "manual", coverImagePath: null, imageLabels: { "cover.jpg": healthy.imageLabels["cover.jpg"]! } };
+    expect(recipeIssues(manual)).toEqual([]);
+  });
+
+  it("flags a photo of a different dish", () => {
+    const wrong = { ...healthy, imageLabels: { ...healthy.imageLabels, "cover.jpg": { photo: true, ingredients: false, method: false, matches: "no" as const } } };
+    expect(recipeIssues(wrong)).toEqual(["photo_mismatch"]);
   });
 });
 

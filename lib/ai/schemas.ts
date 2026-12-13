@@ -265,3 +265,21 @@ export const CoverSuggestionSchema = z.object({
 });
 
 export type CoverSuggestion = z.infer<typeof CoverSuggestionSchema>;
+
+// =====================================================================
+// Scan images (Settings → Admin)
+// =====================================================================
+
+/**
+ * What one of a recipe's images shows. One image per call, with a flat answer:
+ * asked for a list covering several images, the model sometimes sent back an
+ * empty list.
+ */
+export const ImageScanSchema = z.object({
+  dish_photo: z.boolean(),
+  ingredients: z.boolean(),
+  method: z.boolean(),
+  matches_recipe: z.enum(["yes", "no", "unsure"]),
+});
+
+export type ImageScan = z.infer<typeof ImageScanSchema>;

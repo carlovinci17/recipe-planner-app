@@ -1,7 +1,8 @@
-import type { NextRequest } from "next/server";
+import { after, type NextRequest } from "next/server";
 import { assertInternalSecret } from "@/lib/ingestion/internal-endpoint";
 import { tagRecipe } from "@/lib/ai/recipe-extraction";
 import { applyRecipeTags, getRecipeForTagging } from "@/lib/ingestion/persist-recipe";
+import { scanImagesAfterImport } from "@/lib/admin/admin-service";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -27,6 +28,10 @@ export async function POST(req: NextRequest) {
     instructions: recipe.instructions,
   });
   await applyRecipeTags({ recipeId, tags: result.data });
+  // Record what the recipe's images show (dish photo / recipe page), so the
+  // health check knows without a separate scan. Runs after the reply, so it
+  // never holds up the import. Best-effort.
+  after(() => scanImagesAfterImport(recipeId));
 
   return Response.json({ ok: true, recipeId });
 }
