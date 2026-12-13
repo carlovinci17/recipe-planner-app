@@ -2,7 +2,8 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
-import { Clock, Star, Users } from "lucide-react";
+import { Bookmark, Clock, Star, Users } from "lucide-react";
+import { toast } from "sonner";
 import type { RecipeListItem } from "@/lib/services/recipe-service";
 import { Badge } from "@/components/ui/badge";
 import { formatMinutes, cn } from "@/lib/utils";
@@ -12,7 +13,10 @@ import { useSignedImage, useSignedImageSet } from "@/components/recipes/use-sign
 const CARD_WIDTHS = [320, 480, 640, 960, 1280] as const;
 import { resolveCoverImage, coverObjectPositionStyle } from "@/lib/recipes/cover-image";
 import { SourcePill } from "@/components/recipes/source-pill";
-import { setRecipeFavoriteAction } from "@/app/(app)/recipes/[id]/actions";
+import {
+  setRecipeFavoriteAction,
+  setRecipeWantToTryAction,
+} from "@/app/(app)/recipes/[id]/actions";
 import { AddToPlannerButton } from "@/app/(app)/recipes/[id]/add-to-planner-button";
 
 export function RecipeCard({
@@ -24,6 +28,8 @@ export function RecipeCard({
 }) {
   const [isFavorite, setIsFavorite] = useState(recipe.is_favorite);
   const [, startFav] = useTransition();
+  const [wantToTry, setWantToTry] = useState(recipe.want_to_try);
+  const [tryPending, startTry] = useTransition();
   const coverRef = resolveCoverImage(recipe);
   // Desktop card: several widths, the browser picks per screen (grid is 2–4
   // columns). Phone list: a 64px square, so a small square file is plenty.
@@ -45,6 +51,23 @@ export function RecipeCard({
     const next = !isFavorite;
     setIsFavorite(next);
     startFav(() => setRecipeFavoriteAction(recipe.id, next));
+  }
+
+  // The pill sits inside the card's link, so stop the click from opening the recipe.
+  function toggleTry(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const next = !wantToTry;
+    setWantToTry(next);
+    startTry(async () => {
+      const result = await setRecipeWantToTryAction(recipe.id, next);
+      if (!result.ok) {
+        setWantToTry(!next);
+        toast.error(result.error);
+        return;
+      }
+      toast.success(next ? "Added to Want to try on the planner" : "Removed from Want to try");
+    });
   }
 
   const href = `/recipes/${recipe.id}`;
@@ -128,6 +151,26 @@ export function RecipeCard({
                 <Users className="h-3.5 w-3.5" /> {recipe.servings}
               </span>
             ) : null}
+            <button
+              type="button"
+              onClick={toggleTry}
+              disabled={tryPending}
+              aria-pressed={wantToTry}
+              title={
+                wantToTry
+                  ? "On your Want to try list. Tap to remove."
+                  : "Add to Want to try on the planner"
+              }
+              className={cn(
+                "flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors disabled:opacity-60",
+                wantToTry
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-background text-muted-foreground hover:border-primary hover:text-primary",
+              )}
+            >
+              <Bookmark className={cn("h-3 w-3", wantToTry && "fill-current")} />
+              Try
+            </button>
             {rating && rating.count > 0 ? (
               <span
                 className="hidden items-center gap-1 sm:flex"
