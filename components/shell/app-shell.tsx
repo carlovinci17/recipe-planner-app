@@ -11,6 +11,7 @@ import {
   Settings,
   ShoppingBasket,
   Upload,
+  Wrench,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -40,8 +41,16 @@ const NAV = [
   { href: "/recipes/import", label: "Add Recipes", icon: Upload, primary: true },
 ];
 
+/**
+ * Household owners also get Admin (bulk tools). Sidebar and mobile menu only;
+ * the mobile bottom bar keeps its three everyday items. The page and its
+ * actions check ownership again on the server.
+ */
+const ADMIN_NAV = { href: "/settings/admin", label: "Admin", icon: Wrench, primary: false, menuOnly: true };
+
 export function AppShell({
   user,
+  activeHousehold,
   children,
 }: {
   user: { email: string; displayName: string; avatarUrl: string | null };
@@ -60,7 +69,9 @@ export function AppShell({
   // Active-nav resolution: pick the single most-specific matching href so a
   // nested route (e.g. /recipes/import) highlights only its own item, not the
   // parent (/recipes) whose prefix it also matches.
-  const navHrefs = [...NAV.map((n) => n.href), "/settings"];
+  const nav: Array<(typeof NAV)[number] & { menuOnly?: boolean }> =
+    activeHousehold.role === "owner" ? [...NAV, ADMIN_NAV] : NAV;
+  const navHrefs = [...nav.map((n) => n.href), "/settings"];
   const activeHref =
     navHrefs
       .filter((h) => pathname === h || pathname.startsWith(`${h}/`))
@@ -88,7 +99,7 @@ export function AppShell({
             <SheetTitle className="font-display text-left text-base">Menu</SheetTitle>
           </SheetHeader>
           <nav className="flex flex-col gap-1 p-3">
-            {NAV.map((item) => {
+            {nav.map((item) => {
               const Icon = item.icon;
               const active = isActive(item.href);
               return (
@@ -183,7 +194,7 @@ export function AppShell({
         {/* Desktop sidebar */}
         <aside className="hidden w-56 shrink-0 flex-col border-r p-3 md:flex md:sticky md:top-14 md:h-[calc(100vh-3.5rem)] md:overflow-y-auto">
           <nav className="flex flex-col gap-1">
-            {NAV.map((item) => {
+            {nav.map((item) => {
               const Icon = item.icon;
               const active = isActive(item.href);
               return (
@@ -219,7 +230,7 @@ export function AppShell({
 
       {/* Mobile bottom nav */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 flex h-20 border-t bg-background md:hidden">
-        {NAV.filter((n) => !n.primary).map((item) => {
+        {nav.filter((n) => !n.primary && !n.menuOnly).map((item) => {
           const Icon = item.icon;
           const active = isActive(item.href);
           return (
