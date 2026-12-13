@@ -407,7 +407,7 @@ export const recipes = pgTable("recipes", {
 	imagePaths: text("image_paths").array().default(sql`'{}'`).notNull(),
 	importPagePaths: text("import_page_paths").array().default(sql`'{}'`).notNull(),
 	// What each image shows (Admin → Scan images); see lib/admin/rules.ts ImageLabels.
-	imageLabels: jsonb("image_labels").$type<Record<string, { photo: boolean; ingredients: boolean; method: boolean; matches: "yes" | "no" | "unsure" | null }>>().default({}).notNull(),
+	imageLabels: jsonb("image_labels").$type<Record<string, { photo: boolean; ingredients: boolean; method: boolean; matches: "yes" | "no" | "unsure" | null; textMatches?: "yes" | "no" | "unsure" | null }>>().default({}).notNull(),
 	nutrition: jsonb().default({}).notNull(),
 	aiMetadata: jsonb("ai_metadata").default({}).notNull(),
 	aiConfidence: numeric("ai_confidence", { precision: 4, scale:  3, mode: "number" }),

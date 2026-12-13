@@ -290,11 +290,12 @@ export async function suggestCover(args: {
 
 const IMAGE_SCAN_SYSTEM = `You check an image saved with a recipe and say what it shows.
 
-You get the recipe's title and one image. Return:
+You get the recipe's title, its ingredients and one image. Return:
 - dish_photo: true if it contains a photograph of prepared food (a finished dish, on its own or as part of a page). Not true for photos of people, raw ingredients laid out, logos or icons.
 - ingredients: true if the recipe's ingredient list is readable in it.
 - method: true if the recipe's cooking steps (method / instructions) are readable in it.
 - matches_recipe: for a dish photo, "yes" if the food plausibly is this recipe, "no" if it is clearly a different dish, "unsure" otherwise. "unsure" when there is no dish photo.
+- recipe_text_matches: when ingredients or a method are visible, "yes" if they are this recipe's (same dish, mostly the same ingredients), "no" if they clearly belong to a different recipe, "unsure" otherwise. "unsure" when no recipe text is visible.
 
 One image can be several of these at once (a page with a photo, ingredients and method).`;
 
@@ -304,6 +305,7 @@ One image can be several of these at once (a page with a photo, ingredients and 
  */
 export async function scanRecipeImage(args: {
   title: string;
+  ingredients: string[];
   imageUrl: string;
 }): Promise<StructuredCallResult<ImageScan>> {
   return ai.callStructured({
@@ -316,7 +318,10 @@ export async function scanRecipeImage(args: {
       {
         role: "user",
         content: [
-          { type: "text", text: `Recipe: ${args.title}` },
+          {
+            type: "text",
+            text: `Recipe: ${args.title}\nIngredients: ${args.ingredients.slice(0, 20).join("; ") || "(none listed)"}`,
+          },
           { type: "image_url", image_url: { url: args.imageUrl, detail: "high" } },
         ],
       },
