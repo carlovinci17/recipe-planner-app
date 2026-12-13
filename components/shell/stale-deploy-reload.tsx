@@ -21,15 +21,26 @@ const GUARD_KEY = "stale-deploy-reload-at";
  * instead of wrapping each call. A timestamp in sessionStorage stops a reload
  * loop if the reload doesn't fix it.
  */
+/**
+ * Reload once if `error` is a Server Action this deployment doesn't know.
+ * Returns true when it reloaded. Also called by the error screen (app/error.tsx):
+ * an action awaited inside a transition (most buttons here) doesn't reject
+ * unhandled — React routes the throw to the error boundary, which showed
+ * "Something went wrong" on Sync now / Retry after a deploy (2026-12-13).
+ */
+export function reloadIfStaleDeploy(error: unknown): boolean {
+  if (!unstable_isUnrecognizedActionError(error)) return false;
+  const last = Number(sessionStorage.getItem(GUARD_KEY) ?? 0);
+  if (Date.now() - last < RELOAD_GUARD_MS) return false;
+  sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+  window.location.reload();
+  return true;
+}
+
 export function StaleDeployReload() {
   useEffect(() => {
     function onRejection(event: PromiseRejectionEvent) {
-      if (!unstable_isUnrecognizedActionError(event.reason)) return;
-      const last = Number(sessionStorage.getItem(GUARD_KEY) ?? 0);
-      if (Date.now() - last < RELOAD_GUARD_MS) return;
-      sessionStorage.setItem(GUARD_KEY, String(Date.now()));
-      event.preventDefault();
-      window.location.reload();
+      if (reloadIfStaleDeploy(event.reason)) event.preventDefault();
     }
     window.addEventListener("unhandledrejection", onRejection);
     return () => window.removeEventListener("unhandledrejection", onRejection);
