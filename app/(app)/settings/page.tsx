@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { ChevronRight, Cog, Users } from "lucide-react";
+import { ChevronRight, Cog, Users, Wrench } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { getActiveHousehold } from "@/lib/services/active-household";
 
 export const metadata = { title: "Settings" };
 
@@ -9,13 +10,18 @@ const SECTIONS = [
   { href: "/settings/account", icon: Cog, title: "Account", desc: "Profile and preferences" },
 ];
 
-export default function SettingsPage() {
+const ADMIN = { href: "/settings/admin", icon: Wrench, title: "Admin", desc: "Bulk tools: health check, tidy images, fill details, duplicates" };
+
+export default async function SettingsPage() {
+  // Admin is for household owners only (the page and its actions check too).
+  const household = await getActiveHousehold();
+  const sections = household.role === "owner" ? [...SECTIONS, ADMIN] : SECTIONS;
   return (
     <div className="container max-w-2xl py-6">
       <h1 className="font-display text-2xl font-semibold">Settings</h1>
       <Card className="mt-4">
         <CardContent className="divide-y pt-2">
-          {SECTIONS.map(({ href, icon: Icon, title, desc }) => (
+          {sections.map(({ href, icon: Icon, title, desc }) => (
             <Link
               key={href}
               href={href}

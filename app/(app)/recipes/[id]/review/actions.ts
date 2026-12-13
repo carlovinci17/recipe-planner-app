@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { recipeService } from "@/lib/services/recipe-service";
+import { tidyImagesAfterPublish } from "@/lib/admin/admin-service";
 import { getRecipePermissions } from "@/lib/services/permissions";
 import { improveRecipe } from "@/lib/ai/recipe-extraction";
 import { ingestionService } from "@/lib/services/ingestion-service";
@@ -198,6 +200,9 @@ export async function saveReviewAction(input: z.infer<typeof ReviewPayload>) {
   } catch (err) {
     logger.warn({ err }, "failed to bump ingestion_job status to published");
   }
+
+  // Keep only the cover and the recipe page; runs after the response is sent.
+  after(() => tidyImagesAfterPublish([parsed.data.recipeId]));
 
   revalidatePath(`/recipes/${parsed.data.recipeId}`);
   revalidatePath("/recipes");

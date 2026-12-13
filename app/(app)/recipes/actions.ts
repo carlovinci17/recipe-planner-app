@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { recipeService } from "@/lib/services/recipe-service";
+import { tidyImagesAfterPublish } from "@/lib/admin/admin-service";
 import { householdService } from "@/lib/services/household-service";
 import { logger } from "@/lib/logger";
 
@@ -67,6 +69,7 @@ export async function bulkPublishRecipesAction(input: z.infer<typeof BulkPublish
   if (!parsed.success) return { ok: false as const, error: "Invalid input" };
   try {
     const ids = await recipeService.bulkPublish({ recipeIds: parsed.data.recipeIds });
+    after(() => tidyImagesAfterPublish(ids));
     revalidatePath("/recipes");
     revalidatePath("/recipes/import");
     return { ok: true as const, published: ids.length, ids };
