@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { reloadIfStaleDeploy } from "@/components/shell/stale-deploy-reload";
 
 export default function GlobalError({
   error,
@@ -11,6 +12,8 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
+    // A tab left open across a deploy: reload onto the new version instead.
+    if (reloadIfStaleDeploy(error)) return;
     console.error(error);
   }, [error]);
 
