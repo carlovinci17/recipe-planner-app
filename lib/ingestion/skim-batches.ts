@@ -29,22 +29,26 @@ export function skimBatches(
  * Merge per-batch skim results into one list for the whole document.
  *
  * Each batch numbers its pages from 1, so a recipe's `source_page_index` is
- * shifted by the batch's offset. A recipe that straddles two batches can be
- * listed by both, so titles are de-duplicated, keeping the first (earliest page).
+ * shifted by the batch's offset.
+ *
+ * A title can be listed twice: a recipe that straddles two batches, or — the
+ * costly case — a meal plan's weekly overview page, which names every dish,
+ * listed alongside the dish's real page. Keeping the earliest page picked the
+ * overview, so "Import" deep-read a page with no recipe on it and the job
+ * ended "No recipes found" (Meal Plan 66, 65 and a kids' guide, 2026-12-13).
+ * So a duplicate keeps the entry whose page lists the fewest recipes: a real
+ * recipe page holds one or two, an overview holds them all. Ties keep the
+ * earlier page. The list stays in first-seen order.
  */
 export function mergeSkimBatches(
   batches: Array<{ start: number; end: number; recipes: SkimmedRecipe[] }>,
 ): SkimmedRecipe[] {
-  const seen = new Set<string>();
-  const merged: SkimmedRecipe[] = [];
+  const entries: SkimmedRecipe[] = [];
   for (const batch of [...batches].sort((a, b) => a.start - b.start)) {
     const size = batch.end - batch.start;
     for (const r of batch.recipes) {
-      const key = normalizeTitle(r.title);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
       const local = r.source_page_index;
-      merged.push({
+      entries.push({
         ...r,
         // A page number outside the batch is the model misreading; drop it
         // rather than point at another batch's page.
@@ -52,7 +56,25 @@ export function mergeSkimBatches(
       });
     }
   }
-  return merged;
+
+  const perPage = new Map<number, number>();
+  for (const e of entries) {
+    if (e.source_page_index) {
+      perPage.set(e.source_page_index, (perPage.get(e.source_page_index) ?? 0) + 1);
+    }
+  }
+  // Unknown page ranks last, so any real page beats it.
+  const crowding = (e: SkimmedRecipe) =>
+    e.source_page_index ? perPage.get(e.source_page_index)! : Number.POSITIVE_INFINITY;
+
+  const byTitle = new Map<string, SkimmedRecipe>();
+  for (const e of entries) {
+    const key = normalizeTitle(e.title);
+    if (!key) continue;
+    const kept = byTitle.get(key);
+    if (!kept || crowding(e) < crowding(kept)) byTitle.set(key, e);
+  }
+  return [...byTitle.values()];
 }
 
 /** Run `fn` over `items` with at most `limit` in flight, keeping input order. */
