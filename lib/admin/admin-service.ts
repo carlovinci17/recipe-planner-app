@@ -3,13 +3,17 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { ingestionJobs, recipes } from "@/lib/db/schema";
 import { ingestionStorage } from "@/lib/ingestion/storage";
 import { blobStorage } from "@/lib/storage/blob";
-import { tagRecipe } from "@/lib/ai/recipe-extraction";
+import { suggestCover, tagRecipe } from "@/lib/ai/recipe-extraction";
+import { recipeService } from "@/lib/services/recipe-service";
 import { getRecipeForTagging } from "@/lib/ingestion/persist-recipe";
 import { logger } from "@/lib/logger";
 import {
+  coverCandidatePages,
   fillEmptyOnly,
   findDuplicateGroups,
   jobFolder,
+  normalizeCoverBox,
+  tightenToPhoto,
   pickPagesToDelete,
   recipeIssues,
   type IssueKey,
@@ -307,4 +311,135 @@ export async function setArchived(householdId: string, recipeId: string, archive
     )
     .returning({ id: recipes.id });
   return rows.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Suggest covers
+// ---------------------------------------------------------------------------
+
+/** AI-made covers are named `…/cover-ai-<time>.webp`, so they can be listed for review. */
+const AI_COVER_PREFIX = "cover-ai";
+
+/** Long edge the pages are shrunk to before the AI sees them: enough to place a box, cheap to send. */
+const SUGGEST_PAGE_EDGE = 1024;
+
+/** Recipes with no cover photo yet that still have import pages to find one on. */
+export async function listCoverCandidates(householdId: string): Promise<Array<{ id: string; title: string }>> {
+  const db = await getDb();
+  return db
+    .select({ id: recipes.id, title: recipes.title })
+    .from(recipes)
+    .where(
+      and(
+        eq(recipes.householdId, householdId),
+        isNull(recipes.archivedAt),
+        sql`cardinality(${recipes.imagePaths}) = 0`,
+        sql`(${recipes.coverImagePath} is not null or cardinality(${recipes.importPagePaths}) > 0)`,
+      ),
+    )
+    .orderBy(asc(recipes.title));
+}
+
+export type CoverOutcome = {
+  id: string;
+  title: string;
+  outcome: "cropped" | "no_photo" | "failed";
+  confidence?: "high" | "medium" | "low";
+  reason?: string;
+};
+
+/**
+ * One recipe: shrink its pages, ask the AI which page shows this dish and
+ * where, then crop that into a new cover with the same code as the cover
+ * editor. The pages themselves are left alone, so Adjust can still re-crop.
+ */
+export async function suggestCoverFor(householdId: string, recipeId: string): Promise<CoverOutcome> {
+  const db = await getDb();
+  const [r] = await db
+    .select({
+      title: recipes.title,
+      coverImagePath: recipes.coverImagePath,
+      importPagePaths: recipes.importPagePaths,
+      imagePaths: recipes.imagePaths,
+    })
+    .from(recipes)
+    .where(and(eq(recipes.householdId, householdId), eq(recipes.id, recipeId)));
+  if (!r) return { id: recipeId, title: "?", outcome: "failed", reason: "Recipe not found" };
+  if (r.imagePaths.length > 0) return { id: recipeId, title: r.title, outcome: "failed", reason: "Already has a cover" };
+  try {
+    const pages = coverCandidatePages(r.coverImagePath, r.importPagePaths);
+    if (pages.length === 0) return { id: recipeId, title: r.title, outcome: "no_photo", reason: "No pages to look at" };
+    const sharp = (await import("sharp")).default;
+    const buffers = await Promise.all(pages.map((p) => blobStorage.download(ingestionStorage.uploadsBucket, p)));
+    const pageUrls = await Promise.all(
+      buffers.map(async (buf) => {
+        const small = await sharp(buf)
+          .rotate()
+          .resize(SUGGEST_PAGE_EDGE, SUGGEST_PAGE_EDGE, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 70 })
+          .toBuffer();
+        return `data:image/jpeg;base64,${small.toString("base64")}`;
+      }),
+    );
+    const recipe = await getRecipeForTagging(recipeId);
+    const { data } = await suggestCover({ title: r.title, ingredients: recipe?.ingredients ?? [], pageUrls });
+    const page = data.page ? pages[data.page - 1] : undefined;
+    const box = normalizeCoverBox(data.box);
+    if (!page || !box) {
+      return { id: recipeId, title: r.title, outcome: "no_photo", confidence: data.confidence, reason: data.reason };
+    }
+    // Trim the white page and text the AI's box often takes in (free, pixels only).
+    const gray = await sharp(buffers[data.page! - 1]!)
+      .rotate()
+      .greyscale()
+      .resize(400, 400, { fit: "inside" })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const crop = tightenToPhoto(gray.data, gray.info.width, gray.info.height, box);
+    await recipeService.cropCover({
+      recipeId,
+      source: { path: page, bucket: "recipe-uploads" },
+      crop,
+      namePrefix: AI_COVER_PREFIX,
+    });
+    return { id: recipeId, title: r.title, outcome: "cropped", confidence: data.confidence, reason: data.reason };
+  } catch (err) {
+    logger.warn({ err, recipeId }, "suggest cover failed");
+    return { id: recipeId, title: r.title, outcome: "failed", reason: "Something went wrong; try again" };
+  }
+}
+
+export type AiCover = { id: string; title: string; status: string; coverPath: string };
+
+/** Recipes whose current cover was made by Suggest covers, newest first, for review. */
+export async function listAiCovers(householdId: string): Promise<AiCover[]> {
+  const db = await getDb();
+  return db
+    .select({
+      id: recipes.id,
+      title: recipes.title,
+      status: recipes.status,
+      coverPath: sql<string>`${recipes.imagePaths}[1]`,
+    })
+    .from(recipes)
+    .where(
+      and(
+        eq(recipes.householdId, householdId),
+        isNull(recipes.archivedAt),
+        sql`${recipes.imagePaths}[1] like ${`%/${AI_COVER_PREFIX}-%`}`,
+      ),
+    )
+    .orderBy(sql`${recipes.imagePaths}[1] desc`);
+}
+
+/** Remove an AI-made cover (the recipe goes back to having none). */
+export async function removeAiCover(householdId: string, recipeId: string): Promise<boolean> {
+  const db = await getDb();
+  const [r] = await db
+    .select({ cover: sql<string | null>`${recipes.imagePaths}[1]` })
+    .from(recipes)
+    .where(and(eq(recipes.householdId, householdId), eq(recipes.id, recipeId)));
+  if (!r?.cover?.includes(`/${AI_COVER_PREFIX}-`)) return false;
+  await recipeService.removeImage({ recipeId, path: r.cover });
+  return true;
 }

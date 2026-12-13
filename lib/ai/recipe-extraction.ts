@@ -9,6 +9,8 @@ import {
   type RecipeTags,
   RecipeImprovementSchema,
   type RecipeImprovement,
+  CoverSuggestionSchema,
+  type CoverSuggestion,
 } from "./schemas";
 import {
   RECIPE_EXTRACTION_SCHEMA_HINT,
@@ -233,6 +235,53 @@ export async function improveRecipe(recipe: {
           instructions: recipe.instructions.slice(0, 40),
         }),
       },
+    ],
+  });
+}
+
+const COVER_SUGGESTION_SYSTEM = `You choose the cover photo for a recipe from pages of a cookbook or meal plan.
+
+You get the recipe's title and ingredients, then numbered page images. Find the photograph of the finished dish that matches THIS recipe. A page can show several dishes: match the photo to the recipe's title and ingredients, and ignore photos of other recipes, people, logos and decorative images.
+
+Return:
+- page: the number of the page with that photo, or null if no page shows this dish.
+- box: a tight box around the photo only, as percentages of that page (x and y are the top-left corner; width and height its size; all 0–100). Leave out text, headings, margins and page borders. null when page is null.
+- confidence: high when the photo clearly is this dish, medium when it is probably this dish, low when you are guessing.
+- reason: a few words on why.`;
+
+/**
+ * Suggest a cover for one recipe: the page with the photo of this dish and a
+ * box around it (Settings → Admin → Suggest covers). The pages arrive already
+ * shrunk by the caller, which keeps the image cost down.
+ */
+export async function suggestCover(args: {
+  title: string;
+  ingredients: string[];
+  pageUrls: string[];
+}): Promise<StructuredCallResult<CoverSuggestion>> {
+  const userParts: AIChatMessage["content"] = [
+    {
+      type: "text",
+      text: [
+        `Recipe: ${args.title}`,
+        `Ingredients: ${args.ingredients.slice(0, 20).join("; ") || "(none listed)"}`,
+        "",
+        `There are ${args.pageUrls.length} page${args.pageUrls.length === 1 ? "" : "s"}, numbered from 1 in the order below.`,
+      ].join("\n"),
+    },
+    ...args.pageUrls.flatMap((url, i) => [
+      { type: "text" as const, text: `Page ${i + 1}:` },
+      { type: "image_url" as const, image_url: { url, detail: "high" as const } },
+    ]),
+  ];
+  return ai.callStructured({
+    schema: CoverSuggestionSchema,
+    schemaName: "cover_suggestion",
+    model: env.ANTHROPIC_MODEL_FAST,
+    maxOutputTokens: 400,
+    messages: [
+      { role: "system", content: COVER_SUGGESTION_SYSTEM },
+      { role: "user", content: userParts },
     ],
   });
 }

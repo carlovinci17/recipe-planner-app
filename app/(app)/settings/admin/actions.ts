@@ -7,10 +7,14 @@ import {
   applyImageTidy,
   fillDetails,
   healthCheck,
+  listAiCovers,
+  listCoverCandidates,
   listDuplicates,
   listFillCandidates,
   planImageTidy,
+  removeAiCover,
   setArchived,
+  suggestCoverFor,
 } from "@/lib/admin/admin-service";
 import { logger } from "@/lib/logger";
 
@@ -77,5 +81,32 @@ export async function setArchivedAction(recipeId: string, archived: boolean) {
     const changed = await setArchived(h, id, archived);
     revalidatePath("/recipes");
     return changed;
+  });
+}
+
+export async function listCoverCandidatesAction() {
+  return run("list cover candidates", listCoverCandidates);
+}
+
+/** One batch of Suggest covers (the page sends 2 recipes at a time). */
+export async function suggestCoversAction(recipeIds: string[]) {
+  const ids = Ids.max(3).parse(recipeIds);
+  return run("suggest covers", async (h) => {
+    const out = await Promise.all(ids.map((id) => suggestCoverFor(h, id)));
+    revalidatePath("/recipes");
+    return out;
+  });
+}
+
+export async function listAiCoversAction() {
+  return run("list AI covers", listAiCovers);
+}
+
+export async function removeAiCoverAction(recipeId: string) {
+  const id = z.string().uuid().parse(recipeId);
+  return run("remove AI cover", async (h) => {
+    const removed = await removeAiCover(h, id);
+    revalidatePath("/recipes");
+    return removed;
   });
 }
