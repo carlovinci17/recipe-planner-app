@@ -339,7 +339,9 @@ export function ActiveJobs({
   // the initial fetch resolves (Import #2).
   const [loading, setLoading] = useState(true);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const [totalLoaded, setTotalLoaded] = useState(0);
+  // Whether the server has older imports we haven't loaded. Each load asks for
+  // one more row than it shows; getting it back means there are more.
+  const [serverHasMore, setServerHasMore] = useState(false);
   // Map of job_id -> the most recent event kind (drives the progress bar).
   const [latestEvents, setLatestEvents] = useState<Record<string, IngestionEventKind>>({});
   // Map of job_id -> that job's full event list (newest first). Only read by the
@@ -388,9 +390,9 @@ export function ActiveJobs({
       const trimmed = more ? list.slice(0, PAGE_SIZE) : list;
       const d = assembleBundle({ jobs: trimmed, events: res.events, recipes: res.recipes });
       setJobs(d.jobs);
-      setTotalLoaded(trimmed.length);
       loadedCountRef.current = trimmed.length;
       if (more) setVisibleCount(PAGE_SIZE);
+      setServerHasMore(more);
       setRecipesByJob(d.recipesByJob);
       setLatestEvents(d.latestEvents);
       setEventsByJob(d.eventsByJob);
@@ -418,7 +420,6 @@ export function ActiveJobs({
     const d = assembleBundle({ jobs: res.jobs as Job[], events: res.events, recipes: res.recipes });
     loadedCountRef.current = d.jobs.length;
     setJobs(d.jobs);
-    setTotalLoaded(d.jobs.length);
     setRecipesByJob(d.recipesByJob);
     setLatestEvents(d.latestEvents);
     setEventsByJob(d.eventsByJob);
@@ -443,6 +444,7 @@ export function ActiveJobs({
     });
     if (!res.ok) return;
     const more = res.jobs as Job[];
+    setServerHasMore(more.length > PAGE_SIZE);
     if (more.length > 0) {
       // Merge the new page's jobs + derived maps into what's already loaded.
       const d = assembleBundle({ jobs: more, events: res.events, recipes: res.recipes });
@@ -450,7 +452,6 @@ export function ActiveJobs({
         const existing = new Set(prev.map((j) => j.id));
         return [...prev, ...d.jobs.filter((j) => !existing.has(j.id))];
       });
-      setTotalLoaded((n) => n + more.length);
       loadedCountRef.current += more.length;
       setRecipesByJob((prev) => ({ ...prev, ...d.recipesByJob }));
       setLatestEvents((prev) => ({ ...prev, ...d.latestEvents }));
@@ -713,9 +714,10 @@ export function ActiveJobs({
             onOpenSkim={() => setSkimDialogJobId(j.id)}
           />
         ))}
-        {tab !== "ignored" &&
-          (visibleCount < shown.length || jobs.length === totalLoaded) &&
-          totalLoaded >= PAGE_SIZE && (
+        {/* Only when there is more: hidden rows already loaded, or older
+            imports still on the server. It used to show whenever a full page
+            had loaded, even with nothing left to load. */}
+        {tab !== "ignored" && (visibleCount < shown.length || serverHasMore) && (
             <div className="flex justify-center pt-1">
               <Button
                 variant="ghost"
