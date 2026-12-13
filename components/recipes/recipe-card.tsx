@@ -165,7 +165,7 @@ export function RecipeCard({
                 "flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors disabled:opacity-60",
                 wantToTry
                   ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-background text-muted-foreground hover:border-primary hover:text-primary",
+                  : "border-primary bg-background text-primary hover:bg-primary/10",
               )}
             >
               <Bookmark className={cn("h-3 w-3", wantToTry && "fill-current")} />
