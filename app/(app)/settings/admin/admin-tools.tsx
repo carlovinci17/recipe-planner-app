@@ -7,21 +7,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ISSUES, type IssueKey } from "@/lib/admin/rules";
-import type { DuplicateRecipe, HealthEntry, TidyPlan } from "@/lib/admin/admin-service";
+import type { AiCover, CoverOutcome, DuplicateRecipe, HealthEntry, TidyPlan } from "@/lib/admin/admin-service";
+import { signedImageUrl } from "@/components/recipes/use-signed-image";
 import {
   applyImageTidyAction,
   fillDetailsAction,
   healthCheckAction,
+  listAiCoversAction,
+  listCoverCandidatesAction,
   listDuplicatesAction,
   listFillCandidatesAction,
   planImageTidyAction,
+  removeAiCoverAction,
   setArchivedAction,
+  suggestCoversAction,
 } from "./actions";
 
 export function AdminTools() {
   return (
     <div className="space-y-4">
       <HealthCheckTool />
+      <SuggestCoversTool />
       <TidyImagesTool />
       <FillDetailsTool />
       <DuplicatesTool />
@@ -351,6 +357,180 @@ function DuplicatesTool() {
           ))}
         </ul>
       ))}
+    </Tool>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+const DISMISSED_KEY = "admin.aiCovers.reviewed";
+
+function SuggestCoversTool() {
+  const [todo, setTodo] = useState<Array<{ id: string; title: string }> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [outcomes, setOutcomes] = useState<Map<string, CoverOutcome>>(new Map());
+  const [covers, setCovers] = useState<AiCover[] | null>(null);
+  const [reviewed, setReviewed] = useState<Set<string>>(() => {
+    if (typeof window === "undefined") return new Set();
+    try {
+      return new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+
+  async function check() {
+    setBusy(true);
+    const res = await listCoverCandidatesAction();
+    setBusy(false);
+    if (!res.ok) return toast.error(res.error);
+    setTodo(res.data);
+    setProgress(null);
+  }
+
+  async function loadCovers() {
+    const res = await listAiCoversAction();
+    if (!res.ok) return toast.error(res.error);
+    setCovers(res.data);
+  }
+
+  async function run() {
+    if (!todo) return;
+    setBusy(true);
+    const results = new Map(outcomes);
+    let done = 0;
+    setProgress({ done, total: todo.length });
+    for (const batch of chunks(todo.map((r) => r.id), 2)) {
+      const res = await suggestCoversAction(batch);
+      if (!res.ok) {
+        toast.error(res.error);
+        break;
+      }
+      for (const o of res.data) results.set(o.id, o);
+      done += batch.length;
+      setProgress({ done, total: todo.length });
+      setOutcomes(new Map(results));
+    }
+    setBusy(false);
+    setTodo(null);
+    const made = [...results.values()].filter((o) => o.outcome === "cropped").length;
+    toast.success(`Made ${made} covers. Check them below.`);
+    await loadCovers();
+  }
+
+  function markReviewed(id: string) {
+    setReviewed((prev) => {
+      const next = new Set(prev).add(id);
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }
+
+  async function remove(id: string) {
+    const res = await removeAiCoverAction(id);
+    if (!res.ok) return toast.error(res.error);
+    setCovers((prev) => prev?.filter((c) => c.id !== id) ?? null);
+    toast.success("Cover removed.");
+  }
+
+  const toReview = covers?.filter((c) => !reviewed.has(c.id)) ?? [];
+  const missed = [...outcomes.values()].filter((o) => o.outcome !== "cropped");
+
+  return (
+    <Tool
+      title="Suggest covers"
+      description="For recipes with no cover photo, AI looks through the recipe's pages, finds the photo of that dish and crops it into a cover. Then you check each one here: Looks good, Adjust (opens the crop tool) or Remove. Costs about 0.2 cents per recipe in Azure AI."
+    >
+      <div className="flex flex-wrap gap-2">
+        {!todo && !progress && (
+          <Button size="sm" variant="outline" onClick={check} disabled={busy}>
+            {busy ? "Checking…" : "Check"}
+          </Button>
+        )}
+        {!progress && (
+          <Button size="sm" variant="ghost" onClick={loadCovers} disabled={busy}>
+            Review AI covers
+          </Button>
+        )}
+      </div>
+      {todo && !progress && todo.length === 0 && <p className="text-sm">Every recipe with pages already has a cover.</p>}
+      {todo && !progress && todo.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm">
+            {todo.length} recipes have no cover photo (about {Math.max(1, Math.round(todo.length * 0.2))}¢).
+          </p>
+          <Button size="sm" onClick={run} disabled={busy}>
+            Suggest {todo.length} covers
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setTodo(null)} disabled={busy}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {progress && busy && <Progress {...progress} />}
+      {missed.length > 0 && !busy && (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">No cover made for {missed.length} recipes</summary>
+          <ul className="mt-1 space-y-0.5">
+            {missed.map((o) => (
+              <li key={o.id}>
+                <Link href={`/recipes/${o.id}`} className="hover:underline">
+                  {o.title}
+                </Link>
+                : {o.outcome === "no_photo" ? "no photo of this dish found" : o.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {covers && toReview.length === 0 && <p className="text-sm">No AI covers waiting for review.</p>}
+      {toReview.length > 0 && (
+        <>
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-medium">{toReview.length} covers to check</p>
+            <Button size="sm" variant="ghost" onClick={() => toReview.forEach((c) => markReviewed(c.id))}>
+              All look good
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {toReview.map((c) => {
+              const o = outcomes.get(c.id);
+              const edit = c.status === "needs_review" ? `/recipes/${c.id}/review` : `/recipes/${c.id}/edit`;
+              return (
+                <div key={c.id} className="overflow-hidden rounded-md border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={signedImageUrl(c.coverPath, "recipe-images", { width: 400, height: 300 })}
+                    alt={c.title}
+                    className="aspect-[4/3] w-full object-cover"
+                    loading="lazy"
+                  />
+                  <div className="space-y-1.5 p-2">
+                    <p className="line-clamp-2 text-xs font-medium">{c.title}</p>
+                    {o?.confidence && o.confidence !== "high" && (
+                      <Badge variant="secondary" className="text-[10px] font-normal">
+                        AI was {o.confidence === "low" ? "unsure" : "fairly sure"}
+                      </Badge>
+                    )}
+                    <div className="flex flex-wrap gap-1">
+                      <Button size="sm" className="h-7 px-2 text-xs" onClick={() => markReviewed(c.id)}>
+                        Looks good
+                      </Button>
+                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" asChild>
+                        <Link href={edit}>Adjust</Link>
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => remove(c.id)}>
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </Tool>
   );
 }

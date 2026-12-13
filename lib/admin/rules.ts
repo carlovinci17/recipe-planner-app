@@ -158,3 +158,99 @@ export function findDuplicateGroups<T extends { title: string; createdAt: string
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, g]) => [...g].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
 }
+
+// ---------------------------------------------------------------------------
+// Suggest covers
+// ---------------------------------------------------------------------------
+
+/** Smallest crop worth using, as a percentage of the page each way. */
+const MIN_COVER_PCT = 8;
+
+/**
+ * Turn the AI's box into a crop that fits the page, or null when it is too
+ * small to be a real photo (the model sometimes boxes an icon or returns 0s).
+ */
+export function normalizeCoverBox(
+  box: { x: number; y: number; width: number; height: number } | null,
+): { x: number; y: number; width: number; height: number } | null {
+  if (!box) return null;
+  const x = Math.min(100, Math.max(0, box.x));
+  const y = Math.min(100, Math.max(0, box.y));
+  const width = Math.min(100 - x, Math.max(0, box.width));
+  const height = Math.min(100 - y, Math.max(0, box.height));
+  if (width < MIN_COVER_PCT || height < MIN_COVER_PCT) return null;
+  return { x, y, width, height };
+}
+
+/** A recipe's import pages in page order, each once (recipe page first if tied). */
+export function coverCandidatePages(coverImagePath: string | null, importPagePaths: string[]): string[] {
+  return [...new Set([coverImagePath, ...importPagePaths].filter((p): p is string => !!p))].sort();
+}
+
+/**
+ * Tighten the AI's box to the photo itself. The model finds the right photo
+ * but its box often takes in white page or a line of text at the edges. On a
+ * greyscale copy of the page, a row (or column) belongs to the photo when most
+ * of its pixels inside the box aren't page-white; text on white is mostly
+ * white. Keeps the longest run of photo rows (bridging tiny gaps), then does
+ * the same for columns. Free: no AI, just the pixels. Falls back to the box
+ * when the result would be too small to trust.
+ */
+export function tightenToPhoto(
+  gray: Uint8Array | Buffer,
+  width: number,
+  height: number,
+  box: { x: number; y: number; width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  const WHITE = 245; // brighter than this counts as blank page
+  const PHOTO_SHARE = 0.4; // share of non-white pixels that makes a row/column "photo"
+  const x0 = Math.floor((box.x / 100) * width);
+  const y0 = Math.floor((box.y / 100) * height);
+  const x1 = Math.min(width, Math.ceil(((box.x + box.width) / 100) * width));
+  const y1 = Math.min(height, Math.ceil(((box.y + box.height) / 100) * height));
+
+  const share = (from: number, to: number, at: (i: number) => number) => {
+    let n = 0;
+    for (let i = from; i < to; i++) if (at(i) < WHITE) n++;
+    return to > from ? n / (to - from) : 0;
+  };
+  const longestRun = (flags: boolean[], gap: number): [number, number] | null => {
+    let best: [number, number] | null = null;
+    let start = -1;
+    let lastOn = -1;
+    for (let i = 0; i <= flags.length; i++) {
+      const on = i < flags.length && flags[i];
+      if (on) {
+        if (start < 0 || i - lastOn > gap + 1) start = i;
+        lastOn = i;
+        if (!best || lastOn - start > best[1] - best[0]) best = [start, lastOn];
+      }
+    }
+    return best;
+  };
+
+  const rows = Array.from({ length: y1 - y0 }, (_, r) =>
+    share(x0, x1, (c) => gray[(y0 + r) * width + c]!) >= PHOTO_SHARE,
+  );
+  const rowRun = longestRun(rows, Math.ceil(height * 0.02));
+  if (!rowRun) return box;
+  const top = y0 + rowRun[0];
+  const bottom = y0 + rowRun[1] + 1;
+  const cols = Array.from({ length: x1 - x0 }, (_, c) =>
+    share(top, bottom, (r) => gray[r * width + x0 + c]!) >= PHOTO_SHARE,
+  );
+  const colRun = longestRun(cols, Math.ceil(width * 0.02));
+  if (!colRun) return box;
+  const left = x0 + colRun[0];
+  const right = x0 + colRun[1] + 1;
+
+  const tight = {
+    x: (left / width) * 100,
+    y: (top / height) * 100,
+    width: ((right - left) / width) * 100,
+    height: ((bottom - top) / height) * 100,
+  };
+  // Don't trust a result that threw away most of the AI's box.
+  if (tight.width * tight.height < 0.35 * box.width * box.height) return box;
+  return tight;
+}

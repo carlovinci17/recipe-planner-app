@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  coverCandidatePages,
   duplicateKey,
   fillEmptyOnly,
   findDuplicateGroups,
   jobFolder,
+  normalizeCoverBox,
   pickPagesToDelete,
   recipeIssues,
+  tightenToPhoto,
   type AiTags,
   type DetailFields,
   type HealthRow,
@@ -120,5 +123,55 @@ describe("find duplicates", () => {
       { id: "c", title: "Banana Bread", createdAt: "2026-08-01T00:00:00Z" },
     ];
     expect(findDuplicateGroups(rows).map((g) => g.map((r) => r.id))).toEqual([["a", "b"]]);
+  });
+});
+
+describe("suggest covers", () => {
+  it("keeps a sensible box inside the page", () => {
+    expect(normalizeCoverBox({ x: 60, y: 10, width: 50, height: 40 })).toEqual({ x: 60, y: 10, width: 40, height: 40 });
+  });
+
+  it("rejects boxes too small to be a photo", () => {
+    expect(normalizeCoverBox({ x: 10, y: 10, width: 5, height: 50 })).toBeNull();
+    expect(normalizeCoverBox(null)).toBeNull();
+  });
+
+  it("lists the pages in page order, once each", () => {
+    expect(coverCandidatePages("h/j/page-013.jpg", ["h/j/page-014.jpg", "h/j/page-011.jpg", "h/j/page-013.jpg"])).toEqual([
+      "h/j/page-011.jpg",
+      "h/j/page-013.jpg",
+      "h/j/page-014.jpg",
+    ]);
+  });
+});
+
+describe("tighten to photo", () => {
+  // 100×100 page: white, a grey "photo" at x 10–89, y 10–59, and a line of
+  // "text" (sparse dark pixels) at y 70–72.
+  function page() {
+    const g = new Uint8Array(100 * 100).fill(255);
+    for (let y = 10; y < 60; y++) for (let x = 10; x < 90; x++) g[y * 100 + x] = 120;
+    for (let y = 70; y < 73; y++) for (let x = 10; x < 90; x += 8) g[y * 100 + x] = 0;
+    return g;
+  }
+
+  it("trims white page and text from a loose box", () => {
+    const t = tightenToPhoto(page(), 100, 100, { x: 2, y: 2, width: 96, height: 80 });
+    expect(t).toEqual({ x: 10, y: 10, width: 80, height: 50 });
+  });
+
+  it("leaves a box alone when it is already the photo", () => {
+    expect(tightenToPhoto(page(), 100, 100, { x: 10, y: 10, width: 80, height: 50 })).toEqual({
+      x: 10,
+      y: 10,
+      width: 80,
+      height: 50,
+    });
+  });
+
+  it("falls back to the box when the page is blank", () => {
+    const blank = new Uint8Array(100 * 100).fill(255);
+    const box = { x: 5, y: 5, width: 50, height: 50 };
+    expect(tightenToPhoto(blank, 100, 100, box)).toEqual(box);
   });
 });

@@ -29,6 +29,17 @@ deleted nearby pages.
 Code: `lib/admin/rules.ts` (pure, tested in `tests/unit/admin-rules.test.ts`),
 `lib/admin/admin-service.ts`, `app/(app)/settings/admin/`.
 
+## Phase 1b — Suggest covers
+
+For recipes with no cover photo, AI (the same Foundry model as imports; about
+0.16 cents per recipe measured) looks at the recipe's page and nearby pages,
+matches the dish photo to the recipe's title and ingredients, and returns a box.
+A free pixel step (`tightenToPhoto`) trims white page and text from the box, and
+the crop is saved with the cover editor's own code (`recipeService.cropCover`),
+named `cover-ai-*` so the review grid can list them. Review: Looks good / Adjust
+(opens the crop tool) / Remove. Pages are left alone until publish, so Adjust can
+still re-crop.
+
 ## Phase 2 — next
 
 - **Import clean-up:** "Fix stuck imports now" (the stuck-job sweep in

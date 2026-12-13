@@ -296,6 +296,8 @@ export const recipeService = {
     recipeId: string;
     source: CoverImageRef;
     crop: CropPercent;
+    /** File name prefix; "cover-ai" marks covers made by Suggest covers. */
+    namePrefix?: string;
   }): Promise<string> {
     const { recipe } = await getRecipeById(args.recipeId);
     const own = listCoverSources(recipe).some(
@@ -318,7 +320,7 @@ export const recipeService = {
       .webp({ quality: 82 })
       .toBuffer();
 
-    const path = `${recipe.household_id}/${recipe.id}/cover-crop-${Date.now()}.webp`;
+    const path = `${recipe.household_id}/${recipe.id}/${args.namePrefix ?? "cover-crop"}-${Date.now()}.webp`;
     await ingestionStorage.uploadTo({
       bucket: "recipe-images",
       path,

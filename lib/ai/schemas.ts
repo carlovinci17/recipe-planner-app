@@ -240,3 +240,28 @@ export const NormalizedIngredientSchema = z.object({
 });
 
 export type NormalizedIngredient = z.infer<typeof NormalizedIngredientSchema>;
+
+// =====================================================================
+// Suggest covers (Settings → Admin)
+// =====================================================================
+
+/**
+ * Which page holds the photo of THIS dish, and a box around just the photo,
+ * as whole percentages of the page (0–100). `page` is 1-based into the pages
+ * sent; null when none of them shows the finished dish.
+ */
+export const CoverSuggestionSchema = z.object({
+  page: z.number().int().min(1).nullable(),
+  box: z
+    .object({
+      x: z.number().min(0).max(100),
+      y: z.number().min(0).max(100),
+      width: z.number().min(0).max(100),
+      height: z.number().min(0).max(100),
+    })
+    .nullable(),
+  confidence: z.enum(["high", "medium", "low"]),
+  reason: z.string().max(200).default(""),
+});
+
+export type CoverSuggestion = z.infer<typeof CoverSuggestionSchema>;
