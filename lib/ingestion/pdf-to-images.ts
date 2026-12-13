@@ -11,6 +11,25 @@ import sharp from "sharp";
 export const PAGE_IMAGE_WIDTH = 2000;
 
 /**
+ * Renders run one at a time in each server process.
+ *
+ * A page at 240 DPI needed ~22 MB of native memory while rendering, plus the
+ * whole PDF held twice. With two or three big Drive files rendering at once,
+ * the 1 GiB container ran out and was killed: three times in six minutes on
+ * 2026-12-13, each kill taking every in-flight request with it. A bigger
+ * container costs more every month; a queue costs nothing — a second render
+ * simply waits for the first (a batch of 8 pages takes ~40 s, well inside the
+ * 240 s request limit even two deep, and the orchestrator retries a batch).
+ */
+let renderQueue: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const run = renderQueue.then(task, task);
+  // Keep the chain alive whether this render succeeds or fails.
+  renderQueue = run.catch(() => undefined);
+  return run;
+}
+
+/**
  * The 1-based pages to render: an explicit selection (deduped, sorted, out-of-range
  * entries dropped), or the leading run up to `maxPages`. Pure — shared by the
  * renderer and by `planPdfPages`, so a plan and its render can never disagree.
@@ -71,7 +90,11 @@ export async function planPdfPages(args: {
  * We dynamically import pdfjs because it's CJS/ESM-flaky and only needed
  * inside background functions — keeps the Vercel edge runtime happy.
  */
-export async function pdfBufferToPageImages(args: {
+export function pdfBufferToPageImages(args: RenderArgs): Promise<Buffer[]> {
+  return oneAtATime(() => renderPageImages(args));
+}
+
+type RenderArgs = {
   buffer: ArrayBuffer | Uint8Array;
   /** Target DPI when rasterizing. 200 is a reasonable balance. */
   dpi?: number;
@@ -95,9 +118,13 @@ export async function pdfBufferToPageImages(args: {
   onSelection?: (info: { selected: number[]; documentPages: number }) => void;
   /** Called after each page is rendered. pageNum is the 1-based source page. */
   onPageRendered?: (pageNum: number, totalPages: number) => void | Promise<void>;
-}): Promise<Buffer[]> {
-  // 240 DPI renders a Letter/A4 page ~2000px wide, so PAGE_IMAGE_WIDTH is reached.
-  const dpi = args.dpi ?? 240;
+};
+
+async function renderPageImages(args: RenderArgs): Promise<Buffer[]> {
+  // 200 DPI renders an A4 page ~1650px wide: still room to crop a cover from a
+  // half-page photo (~800px), and ~30% less memory per page than 240 DPI. The
+  // AI reads it the same either way — both providers scale images down first.
+  const dpi = args.dpi ?? 200;
   const maxPages = args.maxPages ?? 25;
 
   // pdfjs-dist legacy build is the safest one for server contexts
@@ -150,9 +177,9 @@ export async function pdfBufferToPageImages(args: {
     // and lets sharp do both the resize and the perceptual encode in one
     // pipeline. See PAGE_IMAGE_WIDTH for the size.
     const png = canvas.toBuffer("image/png");
-    // Free the page's pixels now. They live in native memory (~22 MB a page at
-    // 240 DPI) that V8 can't see, so garbage collection doesn't hurry to free
-    // them: an 8-page batch grew the process by 172 MiB left alone, 22 MiB
+    // Free the page's pixels now. They live in native memory (~15 MB a page at
+    // 200 DPI) that V8 can't see, so garbage collection doesn't hurry to free
+    // them: an 8-page batch at 240 DPI grew the process by 172 MiB left alone, 22 MiB
     // shrunk. With three imports rendering at once, the 1 GiB container ran
     // out and was killed, taking every in-flight request with it (2026-12-12).
     canvasFactory.reset({ canvas }, 1, 1);

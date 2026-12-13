@@ -74,7 +74,8 @@ describe("azureFoundryProvider — SDK-mocked (zero tokens, no network)", () => 
     create.mockResolvedValueOnce(completion('{"ok":true}'));
     await azureFoundryProvider.callStructured({ schema, schemaName: "t", messages, temperature: 0.2, maxOutputTokens: 600 });
     const args = create.mock.calls[0]![0];
-    expect(args.max_completion_tokens).toBe(600);
+    // The caller's 600 plus 4,000 tokens of thinking room (reasoning counts toward the cap).
+    expect(args.max_completion_tokens).toBe(4600);
     expect(args.max_tokens).toBeUndefined();
     expect(args.reasoning_effort).toBe("low");
     expect(args.temperature).toBeUndefined();
