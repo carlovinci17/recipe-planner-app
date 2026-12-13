@@ -22,7 +22,7 @@ import { getRecipePermissions } from "@/lib/services/permissions";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { cn, formatMinutes } from "@/lib/utils";
 import { FavoriteButton } from "./favorite-button";
-import { WantToTryButton } from "./want-to-try-button";
+import { TryPill } from "@/components/recipes/try-pill";
 import { RecipeGallery } from "@/components/recipes/recipe-gallery";
 import { SourcePill } from "@/components/recipes/source-pill";
 import { RecipeDates } from "@/components/recipes/recipe-dates";
@@ -101,7 +101,6 @@ export default async function RecipeDetailPage({ params }: { params: Promise<{ i
         <div className="flex flex-wrap gap-2 sm:justify-end">
           <AddToPlannerButton recipeId={recipe.id} householdId={recipe.household_id} />
           <FavoriteButton recipeId={recipe.id} initial={recipe.is_favorite} />
-          <WantToTryButton recipeId={recipe.id} initial={recipe.want_to_try} />
           {perms.canEdit ? (
             <Button variant="outline" asChild>
               <Link href={`/recipes/${recipe.id}/edit`}>
@@ -130,6 +129,7 @@ export default async function RecipeDetailPage({ params }: { params: Promise<{ i
             <Users className="h-4 w-4" /> Makes {recipe.servings}
           </span>
         ) : null}
+        <TryPill recipeId={recipe.id} initial={recipe.want_to_try} size="md" />
         {ratings.length > 0 ? (
           <span className="flex items-center gap-1">
             <Star className="h-4 w-4 fill-current text-amber-500" />
@@ -241,7 +241,7 @@ export default async function RecipeDetailPage({ params }: { params: Promise<{ i
                 {present.map((f) => (
                   <div
                     key={f.key}
-                    className="flex items-center justify-between gap-3 border-b py-2 last:border-b-0 md:flex-col md:items-center md:justify-center md:gap-0 md:rounded-lg md:border md:bg-card md:last:border-b md:p-3 md:text-center"
+                    className="flex items-center justify-between gap-3 border-b py-2 last:border-b-0 md:flex-col md:items-center md:justify-center md:gap-0 md:rounded-lg md:border md:bg-card md:p-3 md:text-center md:last:border-b"
                   >
                     <span className="flex items-center gap-2 text-xs text-muted-foreground md:flex-col md:gap-0">
                       <f.Icon className="h-3.5 w-3.5 shrink-0 md:mb-1 md:h-4 md:w-4" aria-hidden />
